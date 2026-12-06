@@ -159,7 +159,63 @@ pub struct App {
     bg_rx: Option<Receiver<BgMsg>>,
     /// Sizes measured again on disk (r in a category), with the totals before.
     recheck_rx: Option<(Receiver<Vec<Recheck>>, usize, u64)>,
+    /// Tick set currently on the findings.
+    sel_mode: SelMode,
+    /// The other tick set, by finding id.
+    sel_stash: std::collections::HashMap<String, SelState>,
     pub quit: bool,
+}
+
+/// Which tick set is shown: the manual one (categories, "Delete selected")
+/// or the smart clean one. They are kept apart, so ticking in one never
+/// changes the other.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SelMode {
+    Manual,
+    Smart,
+}
+
+/// Ticks of one finding, kept aside while the other tick set is shown.
+#[derive(Clone, Debug, Default)]
+pub struct SelState {
+    selected: bool,
+    children: std::collections::HashMap<PathBuf, bool>,
+}
+
+impl SelState {
+    fn of(f: &Finding) -> SelState {
+        SelState {
+            selected: f.selected,
+            children: f
+                .children
+                .iter()
+                .flatten()
+                .map(|c| (c.path.clone(), c.selected))
+                .collect(),
+        }
+    }
+
+    /// Puts these ticks back on the finding. Sub-items listed since then
+    /// follow the finding's own tick.
+    fn apply(&self, f: &mut Finding) {
+        f.selected = self.selected;
+        if let Some(ch) = &mut f.children {
+            for c in ch.iter_mut() {
+                c.selected = *self.children.get(&c.path).unwrap_or(&self.selected);
+            }
+            if !self.children.is_empty() {
+                f.sync_selected();
+            }
+        }
+    }
+}
+
+/// Default ticks: nothing in the manual set, every safe item in the smart one.
+fn default_sel(mode: SelMode, f: &Finding) -> SelState {
+    SelState {
+        selected: mode == SelMode::Smart && f.risk == Risk::Safe,
+        children: Default::default(),
+    }
 }
 
 /// What to measure for one finding: id, paths, contents only, sub-items.
@@ -226,6 +282,8 @@ impl App {
             restore_state: ListState::default(),
             bg_rx: None,
             recheck_rx: None,
+            sel_mode: SelMode::Manual,
+            sel_stash: Default::default(),
             quit: false,
         }
     }
@@ -297,20 +355,63 @@ impl App {
             .sum()
     }
 
-    /// Smart clean = every "safe" finding, honouring sub-item selections.
-    pub fn smart_items(&self) -> Vec<Finding> {
+    /// The jobs of one tick set, whichever is currently shown.
+    fn jobs_of(&self, mode: SelMode) -> Vec<Finding> {
         jobs(
             self.findings
                 .iter()
-                .filter(|f| f.risk == Risk::Safe)
-                .filter_map(|f| f.to_job())
+                .filter(|f| mode == SelMode::Manual || f.risk == Risk::Safe)
+                .filter_map(|f| {
+                    if mode == self.sel_mode {
+                        return f.to_job();
+                    }
+                    let mut g = f.clone();
+                    self.sel_stash
+                        .get(&f.id)
+                        .cloned()
+                        .unwrap_or_else(|| default_sel(mode, f))
+                        .apply(&mut g);
+                    g.to_job()
+                })
                 .collect(),
         )
     }
 
-    /// Everything ticked, in every category.
+    /// Smart clean = every "safe" finding, minus what was unticked in the
+    /// smart clean list. Independent of the manual ticks.
+    pub fn smart_items(&self) -> Vec<Finding> {
+        self.jobs_of(SelMode::Smart)
+    }
+
+    /// Everything ticked by hand, in every category.
     pub fn selected_items(&self) -> Vec<Finding> {
-        jobs(self.findings.iter().filter_map(|f| f.to_job()).collect())
+        self.jobs_of(SelMode::Manual)
+    }
+
+    /// Shows the tick set that goes with the current screen.
+    fn sync_sel_mode(&mut self) {
+        let want = if self.screen == Screen::Smart {
+            SelMode::Smart
+        } else {
+            SelMode::Manual
+        };
+        if want == self.sel_mode {
+            return;
+        }
+        let shown: std::collections::HashMap<String, SelState> = self
+            .findings
+            .iter()
+            .map(|f| (f.id.clone(), SelState::of(f)))
+            .collect();
+        for f in &mut self.findings {
+            self.sel_stash
+                .get(&f.id)
+                .cloned()
+                .unwrap_or_else(|| default_sel(want, f))
+                .apply(f);
+        }
+        self.sel_stash = shown;
+        self.sel_mode = want;
     }
 
     pub fn health_issues(&self) -> (usize, usize) {
@@ -359,7 +460,12 @@ impl App {
                                 f.len(),
                                 util::fmt_size(f.iter().map(|x| x.size).sum())
                             );
-                            self.findings.extend(f);
+                            let mode = self.sel_mode;
+                            self.findings.extend(f.into_iter().map(|mut x| {
+                                // Scans pre-tick safe items: the manual set starts empty.
+                                x.set_selected(default_sel(mode, &x).selected);
+                                x
+                            }));
                         }
                         Payload::Health(h) => {
                             use crate::model::Status;
@@ -856,6 +962,7 @@ impl App {
         self.tx = tx.clone();
         self.rx = rx;
         self.findings.clear();
+        self.sel_stash.clear();
         self.health.clear();
         self.errors.clear();
         for s in &mut self.steps {
@@ -922,7 +1029,7 @@ impl App {
                     .iter()
                     .position(|m| matches!(m, MenuItem::Cat(_)));
                 self.menu_state.select(first);
-                self.toast = Some("Everything unticked. Open the categories, tick what you want (Space), then \"Delete selected\".".into());
+                self.toast = Some("Your ticks are cleared. Open the categories, tick what you want (Space), then \"Delete selected\".".into());
             }
             MenuItem::DeleteSelected => {
                 let items = self.selected_items();
@@ -1018,6 +1125,11 @@ impl App {
     // ───────────────────────── Keyboard ─────────────────────────
 
     fn on_key(&mut self, k: KeyEvent) {
+        self.on_key_inner(k);
+        self.sync_sel_mode();
+    }
+
+    fn on_key_inner(&mut self, k: KeyEvent) {
         self.toast = None;
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             self.quit = true;
@@ -1847,4 +1959,66 @@ pub fn run() -> Result<()> {
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SubItem;
+
+    fn finding(id: &str, risk: Risk) -> Finding {
+        let mut f = Finding::new(Category::System, id, id);
+        f.risk = risk;
+        f.paths = vec![format!("/x/{id}").into()];
+        f
+    }
+
+    #[test]
+    fn manual_starts_empty_smart_starts_with_safe() {
+        let safe = finding("a", Risk::Safe);
+        let review = finding("b", Risk::Review);
+        assert!(!default_sel(SelMode::Manual, &safe).selected);
+        assert!(default_sel(SelMode::Smart, &safe).selected);
+        assert!(!default_sel(SelMode::Smart, &review).selected);
+    }
+
+    #[test]
+    fn ticks_survive_a_round_trip() {
+        let mut f = finding("a", Risk::Safe);
+        f.children = Some(vec![
+            SubItem {
+                path: "/x/a/1".into(),
+                size: 1,
+                selected: true,
+            },
+            SubItem {
+                path: "/x/a/2".into(),
+                size: 1,
+                selected: false,
+            },
+        ]);
+        f.sync_selected();
+        let saved = SelState::of(&f);
+        f.set_selected(false);
+        saved.apply(&mut f);
+        let ch = f.children.as_ref().unwrap();
+        assert!(ch[0].selected && !ch[1].selected);
+        assert_eq!(f.selection_state(), 1);
+    }
+
+    #[test]
+    fn sub_items_listed_later_follow_the_finding() {
+        let mut f = finding("a", Risk::Safe);
+        let saved = SelState {
+            selected: true,
+            children: Default::default(),
+        };
+        f.children = Some(vec![SubItem {
+            path: "/x/a/new".into(),
+            size: 1,
+            selected: false,
+        }]);
+        saved.apply(&mut f);
+        assert!(f.children.as_ref().unwrap()[0].selected);
+    }
 }

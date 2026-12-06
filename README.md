@@ -79,10 +79,10 @@ The disk space explorer: mark any file or folder with `Space`, delete the marks 
 It gathers every item marked **safe** across all categories (caches, logs, installers
 left in Downloads, the Trash…), i.e. things that macOS or the apps recreate, or that
 can be downloaded again. "Review" items (your projects, large files, duplicates, app
-leftovers…) are never included. If you untick something inside a category, it is left
-out of the smart clean too. Opening it shows the full list (with the category icon
-of each item), where you can expand, tick and untick before cleaning; a confirmation
-screen always comes last.
+leftovers…) are never included. Opening it shows the full list (with the category icon
+of each item), all ticked, where you can expand, tick and untick before cleaning; a
+confirmation screen always comes last. These ticks belong to the smart clean only: they
+are kept when you leave the list, and they never change your own selection.
 
 ### What is this folder?
 
@@ -94,10 +94,11 @@ bundle ids are matched against your installed apps. Descriptions live in
 
 ### Select manually, then delete selected
 
-Prefer to start from nothing? In the menu, **Select manually** (`m`) unticks
-everything in every category. Open the categories, tick only what you want (Space,
-Tab to pick single files), come back and choose **Delete selected** (`d`): everything
-ticked, in every category, is cleaned in one go after a confirmation screen.
+Nothing is ticked when mclean starts. Open the categories, tick only what you want
+(Space, Tab to pick single files), come back and choose **Delete selected** (`d`):
+everything ticked, in every category, is cleaned in one go after a confirmation screen.
+**Select manually** (`m`) clears your ticks. The smart clean keeps its own ticks, so
+what you pick here never ends up in it, and the other way round.
 
 ### Picking individual files
 

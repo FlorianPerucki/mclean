@@ -410,16 +410,20 @@ fn draw_menu(f: &mut Frame, app: &mut App, area: Rect) {
             lines.push(Line::from("  Select manually".bold()));
             lines.push(Line::from(""));
             lines.push(Line::from(
-                "  Unticks everything in every category, so nothing is cleaned unless you pick it.",
+                "  Nothing is ticked when mclean starts: you pick what goes. Enter here to untick",
             ));
+            lines.push(Line::from("  everything again."));
             lines.push(Line::from(""));
-            lines.push(Line::from("  1. Enter here (everything becomes unticked)"));
             lines.push(Line::from(
-                "  2. Open the categories below, tick what you want with Space",
+                "  1. Open the categories below, tick what you want with Space",
             ));
             lines.push(Line::from("     (Tab expands a line to pick single files)"));
             lines.push(Line::from(
-                "  3. Come back and choose \"Delete selected\" to clean it all at once",
+                "  2. Come back and choose \"Delete selected\" to clean it all at once",
+            ));
+            lines.push(Line::from(""));
+            lines.push(Line::from(
+                "  The smart clean has its own ticks: it is not affected.".fg(DIM),
             ));
             lines.push(Line::from(""));
             lines.push(Line::from("  Shortcut from the menu: m".fg(DIM)));
@@ -477,7 +481,8 @@ fn draw_menu(f: &mut Frame, app: &mut App, area: Rect) {
                 "  None of your documents, projects or \"review\" items are included.".fg(DIM),
             ));
             lines.push(Line::from(
-                "  Untick anything in a category first and it is left out here too.".fg(DIM),
+                "  Untick items in its list to leave them out (separate from your own ticks)."
+                    .fg(DIM),
             ));
             lines.push(Line::from(""));
             for c in Category::ALL {
