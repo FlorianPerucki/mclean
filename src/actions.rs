@@ -41,6 +41,7 @@ pub fn check_safe(p: &Path) -> Result<(), String> {
         "Public",
         "Applications",
         ".Trash",
+        ".mclean",
         ".config",
         ".local",
         ".local/share",
@@ -134,7 +135,7 @@ pub fn journal_path() -> PathBuf {
     }
 }
 
-fn journal(lines: &[String]) {
+pub fn journal(lines: &[String]) {
     let p = journal_path();
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);

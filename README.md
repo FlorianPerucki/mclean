@@ -55,6 +55,7 @@ enable your terminal app (Terminal, iTerm2, Ghostty…), then restart mclean.
 | 📤 Uninstall | The app + its preferences, caches, containers, launch agents… | manual |
 | 🩺 Health | Disk space, FileVault, firewall, Gatekeeper, SIP, updates, Time Machine, APFS snapshots, swap, memory, battery, Spotlight, broken or unsigned launch agents, corrupted preferences, broken links, Homebrew, Docker, Xcode simulators | — |
 | 📊 Disk space | Size-sorted explorer, folder by folder (ncdu / Space Lens style) | — |
+| 💾 Archives & restore | Similar-files groups archived with `A` into `~/.mclean`; restore puts every file back | — |
 
 ### A quick tour
 
@@ -120,6 +121,23 @@ compressed memory (what macOS swaps out) with their path and what they are.
 everything marked after a confirmation (or the current line when nothing is marked),
 `u` clears the marks.
 
+### Archives and restore
+
+In **Similar files**, `A` archives the group under the cursor, even when its files are
+spread over several folders: they are packed into one zip in `~/.mclean` (already
+compressed formats such as JPEG, MP3 or DOCX are stored, the rest is deflated), along with
+`mclean-manifest.json`, which records where each file was, its size, date and permissions.
+The zip is read back in full (CRC check) before the originals are deleted; a file that
+changed meanwhile is left in place and kept out of the archive. The archives are plain zips:
+Finder or `unzip` open them too.
+
+**💾 Archives & restore** (menu) lists them with the space each one saves and the space the
+files take once restored. `Enter` restores an archive: every file goes back to its place
+(missing folders are recreated, dates and permissions kept), then the archive is deleted.
+A file is never written over something that sits at its place: it is skipped, the others are
+restored, and the archive then keeps only what could not be restored. Every archived and
+restored file is written to the journal.
+
 ## Keys
 
 | Key | Action |
@@ -133,6 +151,8 @@ everything marked after a confirmation (or the current line when nothing is mark
 | `Space` | tick / untick (mark, in the disk explorer) |
 | `a` | tick / untick everything |
 | `o` | show in Finder |
+| `z` | similar files: zip a group whose files share one folder |
+| `A` | similar files: archive a group into `~/.mclean` (restorable) |
 | `p` | switch Trash ⇄ permanent deletion |
 | `s` `m` `d` | smart clean, select manually, delete selected (from the menu) |
 | `e` `u` | explore disk space, uninstall (from the menu) |
@@ -194,6 +214,7 @@ src/
 ├── rules.rs         declarative rule engine (TOML)
 ├── apps.rs          installed apps, related files, leftovers
 ├── actions.rs       safety net, Trash, deletion, journal
+├── archive.rs       archives in ~/.mclean: create, list, restore
 ├── util.rs          disk usage, glob, commands with timeout
 ├── scan/
 │   ├── mod.rs       runs the 4 scans in parallel

@@ -1,5 +1,6 @@
 use super::{App, MenuItem, Modal, Row, Screen};
 use crate::actions::Mode;
+use crate::archive;
 use crate::model::{Category, Finding, Fix, Risk, Status};
 use crate::util::{self, fmt_size};
 use ratatui::Frame;
@@ -163,6 +164,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Apps => draw_apps(f, app, body),
         Screen::Uninstall => draw_uninstall(f, app, body),
         Screen::Space => draw_space(f, app, body),
+        Screen::Restore => draw_restore(f, app, body),
     }
     if let Some(t) = &app.toast {
         f.render_widget(
@@ -176,8 +178,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             "↑↓ · Enter open · s smart · m select manually · d delete selected · e disk · u uninstall · ? help · q quit"
         }
         Screen::Category(Category::Similar) => {
-            "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · z zip · o Finder · p mode · Esc back"
+            "↑↓ · Space tick · → ← · a all · Enter clean · z zip · A archive · o Finder · Esc back"
         }
+        Screen::Restore => "↑↓ · Enter restore · o show in Finder · Esc back",
         Screen::Category(_) | Screen::Smart => {
             "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · o Finder · p mode · Esc back"
         }
@@ -332,6 +335,18 @@ fn menu_label(app: &App, item: MenuItem) -> (String, String, Style) {
         }
         MenuItem::Apps => ("📤 Uninstall an app".into(), String::new(), Style::new()),
         MenuItem::Space => ("📊 Explore disk space".into(), String::new(), Style::new()),
+        MenuItem::Restore => {
+            let n = app.archives.len();
+            let label = if n == 0 {
+                String::new()
+            } else {
+                format!(
+                    "{n} · {}",
+                    fmt_size(app.archives.iter().map(|a| a.restored_size()).sum())
+                )
+            };
+            ("💾 Archives & restore".into(), label, Style::new())
+        }
         MenuItem::Rescan => ("🔄 Scan again".into(), String::new(), Style::new().fg(DIM)),
         MenuItem::Quit => ("🚪 Quit".into(), String::new(), Style::new().fg(DIM)),
     }
@@ -364,7 +379,7 @@ fn draw_menu(f: &mut Frame, app: &mut App, area: Rect) {
             // Spacer after the last entry of a group (after, so the cursor never sits on it).
             if matches!(
                 it,
-                MenuItem::DeleteSelected | MenuItem::Cat(Category::Leftovers) | MenuItem::Space
+                MenuItem::DeleteSelected | MenuItem::Cat(Category::Leftovers) | MenuItem::Restore
             ) {
                 lines.push(Line::from(""));
             }
@@ -546,6 +561,33 @@ fn draw_menu(f: &mut Frame, app: &mut App, area: Rect) {
             lines.push(Line::from(
                 "  Dragging an app to the Trash often leaves hundreds of MB behind.".fg(DIM),
             ));
+        }
+        MenuItem::Restore => {
+            lines.push(Line::from("  Archives & restore".bold()));
+            lines.push(Line::from(""));
+            lines.push(Line::from(
+                "  Similar-files groups archived with A (in a category) are packed into",
+            ));
+            lines.push(Line::from(format!(
+                "  compressed zips in {}, which remember where each file was.",
+                util::pretty(&archive::dir())
+            )));
+            lines.push(Line::from(
+                "  Restore puts every file back in place, then deletes the archive.",
+            ));
+            lines.push(Line::from(""));
+            if app.archives.is_empty() {
+                lines.push(Line::from("  No archive yet.".fg(DIM)));
+            }
+            for a in app.archives.iter().take(12) {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("    {:>9}  ", fmt_size(a.restored_size())),
+                        Style::new().fg(ACCENT),
+                    ),
+                    Span::raw(pad(&a.manifest.title, 50)),
+                ]));
+            }
         }
         MenuItem::Space => {
             lines.push(Line::from("  Explore disk space".bold()));
@@ -1103,6 +1145,108 @@ fn draw_uninstall(f: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
+fn draw_restore(f: &mut Frame, app: &mut App, area: Rect) {
+    let [top, bottom] = Layout::vertical([Constraint::Min(5), Constraint::Length(12)]).areas(area);
+    let sel = app.restore_state.selected();
+    let items: Vec<ListItem> = app
+        .archives
+        .iter()
+        .enumerate()
+        .map(|(k, a)| {
+            let when = chrono::DateTime::from_timestamp(a.manifest.created, 0)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            ListItem::new(with_cursor(
+                vec![
+                    Span::styled(format!("{when}  "), Style::new().fg(DIM)),
+                    Span::styled(
+                        format!("{:>5} files  ", a.manifest.entries.len()),
+                        Style::new().fg(DIM),
+                    ),
+                    Span::styled(
+                        format!("{:>9} saved  ", fmt_size(a.saved())),
+                        Style::new().fg(SAFE),
+                    ),
+                    Span::styled(
+                        format!("{:>9} restored  ", fmt_size(a.restored_size())),
+                        Style::new().fg(ACCENT),
+                    ),
+                    Span::raw(a.manifest.title.clone()),
+                ],
+                sel == Some(k),
+                usize::MAX,
+            ))
+        })
+        .collect();
+    let saved: u64 = app.archives.iter().map(|a| a.saved()).sum();
+    let title = format!(
+        " 💾 Archives in {} — {} saved in all ",
+        util::pretty(&archive::dir()),
+        fmt_size(saved)
+    );
+    let list = if items.is_empty() {
+        List::new(vec![ListItem::new(Line::from(
+            "  No archive yet: in a similar-files group, press A to archive it.".fg(DIM),
+        ))])
+    } else {
+        List::new(items)
+    };
+    f.render_stateful_widget(
+        list.block(block(title))
+            .highlight_style(hl())
+            .highlight_symbol(Span::styled("▶ ", Style::new().fg(ACCENT).bold())),
+        top,
+        &mut app.restore_state,
+    );
+
+    let mut lines = vec![];
+    if let Some(a) = sel.and_then(|i| app.archives.get(i)) {
+        lines.push(Line::from(vec![
+            "Archive: ".bold(),
+            Span::raw(format!(
+                "{} ({})",
+                util::pretty(&a.path),
+                fmt_size(a.archive_size)
+            )),
+        ]));
+        lines.push(Line::from(format!(
+            "Restoring takes {} and puts {} files back:",
+            fmt_size(a.restored_size()),
+            a.manifest.entries.len()
+        )));
+        let mut dirs: std::collections::BTreeMap<std::path::PathBuf, usize> = Default::default();
+        for e in &a.manifest.entries {
+            if let Some(p) = e.path.parent() {
+                *dirs.entry(p.to_path_buf()).or_default() += 1;
+            }
+        }
+        let mut dirs: Vec<_> = dirs.into_iter().collect();
+        dirs.sort_by_key(|x| std::cmp::Reverse(x.1));
+        for (d, n) in dirs.iter().take(6) {
+            lines.push(Line::from(Span::styled(
+                format!("  {n:>4} in {}", util::pretty(d)),
+                Style::new().fg(ACCENT),
+            )));
+        }
+        if dirs.len() > 6 {
+            lines.push(Line::from(Span::styled(
+                format!("  … and {} other folders", dirs.len() - 6),
+                Style::new().fg(DIM),
+            )));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block(" Details ")),
+        bottom,
+    );
+}
+
 fn draw_space(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(sp) = &mut app.space else { return };
     let total = sp.total().max(1);
@@ -1334,13 +1478,36 @@ fn draw_modal(f: &mut Frame, app: &App, m: &Modal) {
                 l2,
             );
         }
-        Modal::Message { title, lines } => {
-            let r = centered(area, 90, (lines.len() + 5) as u16);
+        Modal::Ask {
+            title, lines: body, ..
+        } => {
+            let mut t: Vec<Line> = vec![Line::from("")];
+            t.extend(body.iter().map(|l| Line::from(format!("  {l}"))));
+            t.push(Line::from(""));
+            t.push(Line::from(vec![
+                Span::styled("  y / Enter", Style::new().fg(ACCENT).bold()),
+                " confirm   ".into(),
+                Span::styled("Esc", Style::new().fg(ACCENT).bold()),
+                " cancel".into(),
+            ]));
+            let h = wrapped_height(&t, 90u16.min(area.width.saturating_sub(2)) - 2) + 2;
+            let r = centered(area, 90, h);
             clear_band(f, r);
+            f.render_widget(
+                Paragraph::new(Text::from(t))
+                    .wrap(Wrap { trim: false })
+                    .block(block(format!(" {title} ")).border_style(Style::new().fg(ACCENT))),
+                r,
+            );
+        }
+        Modal::Message { title, lines } => {
             let mut t: Vec<Line> = vec![Line::from("")];
             t.extend(lines.iter().map(|l| Line::from(format!("  {l}"))));
             t.push(Line::from(""));
             t.push(Line::from("  Press any key to continue".fg(DIM)));
+            let h = wrapped_height(&t, 90u16.min(area.width.saturating_sub(2)) - 2) + 2;
+            let r = centered(area, 90, h);
+            clear_band(f, r);
             f.render_widget(
                 Paragraph::new(Text::from(t))
                     .wrap(Wrap { trim: false })
@@ -1362,6 +1529,10 @@ fn draw_modal(f: &mut Frame, app: &App, m: &Modal) {
                 ("a", "tick / untick everything"),
                 ("o", "show in Finder"),
                 ("z", "zip a similar-files group (when all in one folder)"),
+                (
+                    "A",
+                    "archive a similar-files group into ~/.mclean (restorable)",
+                ),
                 ("p", "switch Trash ⇄ permanent deletion"),
                 ("s", "smart clean (menu)"),
                 ("m", "select manually: untick everything (menu)"),

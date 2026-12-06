@@ -3,6 +3,7 @@ mod ui;
 
 use crate::actions::{self, Mode, Report};
 use crate::apps::{self, App as MacApp};
+use crate::archive;
 use crate::model::{Category, Finding, Fix, HealthItem, Risk, SubItem};
 use crate::scan::{self, Payload, ScanMsg, health};
 use crate::util;
@@ -26,6 +27,7 @@ pub enum Screen {
     Apps,
     Uninstall,
     Space,
+    Restore,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,6 +41,8 @@ pub enum MenuItem {
     Health,
     Apps,
     Space,
+    /// Archives in ~/.mclean, to restore.
+    Restore,
     Rescan,
     Quit,
 }
@@ -73,7 +77,28 @@ pub enum Modal {
         title: String,
         lines: Vec<String>,
     },
+    /// Yes/no question before an archive or a restore.
+    Ask {
+        title: String,
+        lines: Vec<String>,
+        action: Action,
+    },
     Help,
+}
+
+/// What a confirmed `Modal::Ask` does.
+pub enum Action {
+    /// Archive the files of this finding (by id) into ~/.mclean.
+    Archive(String),
+    /// Put the files of this archive back in place.
+    Restore(PathBuf),
+}
+
+/// Messages from an archive or restore running in the background.
+pub enum BgMsg {
+    Progress(usize, String),
+    Archived(Result<archive::ArchiveReport, String>),
+    Restored(PathBuf, Result<archive::RestoreReport, String>),
 }
 
 pub enum JobMsg {
@@ -128,6 +153,10 @@ pub struct App {
     pending_shell: Option<String>,
     /// Archive being created by the last zip command.
     pending_zip: Option<(std::path::PathBuf, u64)>,
+    /// Archives of ~/.mclean (Restore screen).
+    pub archives: Vec<archive::ArchiveInfo>,
+    pub restore_state: ListState,
+    bg_rx: Option<Receiver<BgMsg>>,
     pub quit: bool,
 }
 
@@ -181,6 +210,9 @@ impl App {
             job_from_findings: false,
             pending_shell: None,
             pending_zip: None,
+            archives: archive::list(),
+            restore_state: ListState::default(),
+            bg_rx: None,
             quit: false,
         }
     }
@@ -194,6 +226,7 @@ impl App {
             MenuItem::Health,
             MenuItem::Apps,
             MenuItem::Space,
+            MenuItem::Restore,
             MenuItem::Rescan,
             MenuItem::Quit,
         ]);
@@ -367,6 +400,136 @@ impl App {
             self.job_rx = None;
             self.finish_job(rep, sizes);
         }
+        let mut bg_done = None;
+        if let Some(rx) = &self.bg_rx {
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    BgMsg::Progress(i, t) => {
+                        if let Some(Modal::Running { current, done, .. }) = &mut self.modal {
+                            *current = t;
+                            *done = i;
+                        }
+                    }
+                    other => bg_done = Some(other),
+                }
+            }
+        }
+        if let Some(m) = bg_done {
+            self.bg_rx = None;
+            self.finish_bg(m);
+        }
+    }
+
+    /// Runs an archive or a restore in the background, with a progress box.
+    fn start_bg(&mut self, title: String, total: usize, action: Action) {
+        let (tx, rx) = channel();
+        self.bg_rx = Some(rx);
+        self.modal = Some(Modal::Running {
+            title,
+            current: String::new(),
+            done: 0,
+            total,
+        });
+        match action {
+            Action::Archive(id) => {
+                let Some(f) = self.findings.iter().find(|f| f.id == id) else {
+                    self.modal = None;
+                    self.bg_rx = None;
+                    return;
+                };
+                let (title, paths) = (f.title.clone(), f.paths.clone());
+                std::thread::spawn(move || {
+                    let t = tx.clone();
+                    let r = archive::create(&title, &paths, &mut |i, s| {
+                        let _ = t.send(BgMsg::Progress(i, s.to_string()));
+                    });
+                    let _ = tx.send(BgMsg::Archived(r));
+                });
+            }
+            Action::Restore(path) => {
+                std::thread::spawn(move || {
+                    let t = tx.clone();
+                    let r = archive::restore(&path, &mut |i, s| {
+                        let _ = t.send(BgMsg::Progress(i, s.to_string()));
+                    });
+                    let _ = tx.send(BgMsg::Restored(path, r));
+                });
+            }
+        }
+    }
+
+    fn finish_bg(&mut self, m: BgMsg) {
+        let mut lines = Vec::new();
+        let title;
+        let errors: Vec<(PathBuf, String)>;
+        match m {
+            BgMsg::Progress(..) => return,
+            BgMsg::Archived(Err(e)) => {
+                title = "Archive not created";
+                lines.push(format!("Nothing was deleted: {e}"));
+                errors = vec![];
+            }
+            BgMsg::Archived(Ok(rep)) => {
+                title = "Archived";
+                lines.push(format!(
+                    "{} file(s) archived: {} → {} in {}",
+                    rep.archived.len(),
+                    util::fmt_size(rep.original),
+                    util::fmt_size(rep.archive_size),
+                    util::pretty(&rep.archive)
+                ));
+                lines.push(format!(
+                    "Space saved: {}. The originals were deleted after the archive was checked.",
+                    util::fmt_size(rep.original.saturating_sub(rep.archive_size))
+                ));
+                lines.push("Restore them any time from the menu: 💾 Archives & restore.".into());
+                if !rep.skipped.is_empty() {
+                    lines.push(String::new());
+                    lines.push(format!("{} file(s) left in place:", rep.skipped.len()));
+                }
+                errors = rep.skipped;
+                self.cleaned_session += rep.original.saturating_sub(rep.archive_size);
+                crate::scan::forget_missing(&mut self.findings, &util::home());
+            }
+            BgMsg::Restored(_, Err(e)) => {
+                title = "Restore failed";
+                lines.push(format!("Nothing was restored: {e}"));
+                errors = vec![];
+            }
+            BgMsg::Restored(path, Ok(rep)) => {
+                title = "Restored";
+                lines.push(format!("{} file(s) back in place.", rep.restored.len()));
+                if rep.archive_removed {
+                    lines.push(format!("Archive deleted: {}", util::pretty(&path)));
+                } else {
+                    lines.push(String::new());
+                    lines.push(format!(
+                        "{} file(s) could not be restored; they stay in {}:",
+                        rep.failed.len(),
+                        util::pretty(&path)
+                    ));
+                }
+                errors = rep.failed;
+            }
+        }
+        for (p, e) in errors.iter().take(12) {
+            lines.push(format!("  ✖ {} — {}", util::pretty(p), e));
+        }
+        if errors.len() > 12 {
+            lines.push(format!("  … and {} more", errors.len() - 12));
+        }
+        self.archives = archive::list();
+        let n = self.archives.len();
+        if let Some(i) = self.restore_state.selected()
+            && i >= n
+        {
+            self.restore_state.select(n.checked_sub(1));
+        }
+        self.disk = disk();
+        self.modal = Some(Modal::Message {
+            title: title.into(),
+            lines,
+        });
     }
 
     fn finish_job(&mut self, rep: Report, sizes: Vec<(String, u64)>) {
@@ -585,6 +748,12 @@ impl App {
                 }
                 self.screen = Screen::Space;
             }
+            MenuItem::Restore => {
+                self.archives = archive::list();
+                self.restore_state
+                    .select((!self.archives.is_empty()).then_some(0));
+                self.screen = Screen::Restore;
+            }
             MenuItem::Rescan => self.rescan(),
             MenuItem::Quit => self.quit = true,
         }
@@ -758,6 +927,7 @@ impl App {
             }
             Screen::Category(c) => self.on_category_key(Some(c), k),
             Screen::Smart => self.on_category_key(None, k),
+            Screen::Restore => self.on_restore_key(k),
             Screen::Health if picking => self.on_health_pick_key(k),
             Screen::Health => {
                 let n = self.health.len();
@@ -1190,6 +1360,42 @@ impl App {
                     self.reveal(&p);
                 }
             }
+            KeyCode::Char('A') => {
+                let i = match cur {
+                    Some(Row::Finding(i)) | Some(Row::Child(i, _)) => i,
+                    None => return,
+                };
+                let f = &self.findings[i];
+                if f.category != Category::Similar {
+                    self.toast = Some("Archiving works on similar-files groups.".into());
+                    return;
+                }
+                let mut dirs: Vec<&std::path::Path> =
+                    f.paths.iter().filter_map(|p| p.parent()).collect();
+                dirs.sort();
+                dirs.dedup();
+                self.modal = Some(Modal::Ask {
+                    title: "Archive".into(),
+                    lines: vec![
+                        format!(
+                            "Archive the {} files of {} ({}), from {} folder(s),",
+                            f.paths.len(),
+                            f.title,
+                            util::fmt_size(f.size),
+                            dirs.len()
+                        ),
+                        format!(
+                            "into one compressed zip in {} that remembers where each file was.",
+                            util::pretty(&archive::dir())
+                        ),
+                        String::new(),
+                        "The archive is read back and checked, then the originals are deleted."
+                            .into(),
+                        "Restore puts them all back in place (menu: 💾 Archives & restore).".into(),
+                    ],
+                    action: Action::Archive(f.id.clone()),
+                });
+            }
             KeyCode::Char('z') => {
                 let i = match cur {
                     Some(Row::Finding(i)) | Some(Row::Child(i, _)) => i,
@@ -1281,8 +1487,80 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Esc | KeyCode::Char('q') => self.pending_zip = None,
                 _ => self.modal = Some(Modal::ConfirmShell { label, cmd }),
             },
+            Some(Modal::Ask {
+                title,
+                lines,
+                action,
+            }) => match k.code {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    let total = match &action {
+                        Action::Archive(id) => self
+                            .findings
+                            .iter()
+                            .find(|f| &f.id == id)
+                            .map_or(0, |f| f.paths.len()),
+                        Action::Restore(p) => self
+                            .archives
+                            .iter()
+                            .find(|a| &a.path == p)
+                            .map_or(0, |a| a.manifest.entries.len()),
+                    };
+                    let t = match &action {
+                        Action::Archive(_) => "Archiving",
+                        Action::Restore(_) => "Restoring",
+                    };
+                    self.start_bg(t.into(), total, action);
+                }
+                KeyCode::Char('n') | KeyCode::Esc | KeyCode::Char('q') => {}
+                _ => {
+                    self.modal = Some(Modal::Ask {
+                        title,
+                        lines,
+                        action,
+                    })
+                }
+            },
             Some(m @ Modal::Running { .. }) => self.modal = Some(m), // cannot be interrupted
             Some(Modal::Message { .. }) | Some(Modal::Help) | None => {}
+        }
+    }
+
+    fn on_restore_key(&mut self, k: KeyEvent) {
+        let n = self.archives.len();
+        let cur = self
+            .restore_state
+            .selected()
+            .and_then(|i| self.archives.get(i));
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => move_sel(&mut self.restore_state, n, -1),
+            KeyCode::Down | KeyCode::Char('j') => move_sel(&mut self.restore_state, n, 1),
+            KeyCode::Char('o') => {
+                if let Some(a) = cur {
+                    let p = a.path.clone();
+                    self.reveal(&p);
+                }
+            }
+            KeyCode::Enter | KeyCode::Char('r') => {
+                let Some(a) = cur else { return };
+                self.modal = Some(Modal::Ask {
+                    title: "Restore".into(),
+                    lines: vec![
+                        format!(
+                            "Put the {} files of {} back where they were ({}).",
+                            a.manifest.entries.len(),
+                            a.manifest.title,
+                            util::fmt_size(a.restored_size())
+                        ),
+                        String::new(),
+                        "A file is skipped if something already sits at its place or it fails;"
+                            .into(),
+                        "those stay in the archive. Once all are back, the archive is deleted."
+                            .into(),
+                    ],
+                    action: Action::Restore(a.path.clone()),
+                });
+            }
+            _ => {}
         }
     }
 

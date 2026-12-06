@@ -1,5 +1,6 @@
 mod actions;
 mod apps;
+mod archive;
 mod describe;
 mod model;
 mod rules;
