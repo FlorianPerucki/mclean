@@ -585,15 +585,61 @@ fn draw_menu(f: &mut Frame, app: &mut App, area: Rect) {
             lines.push(Line::from(""));
             if app.archives.is_empty() {
                 lines.push(Line::from("  No archive yet.".fg(DIM)));
+            } else {
+                let before: u64 = app.archives.iter().map(|a| a.restored_size()).sum();
+                let after: u64 = app.archives.iter().map(|a| a.archive_size).sum();
+                let saved: u64 = app.archives.iter().map(|a| a.saved()).sum();
+                let n_files: usize = app.archives.iter().map(|a| a.manifest.entries.len()).sum();
+                let row = |label: &str, v: u64, style: Style, note: String| {
+                    Line::from(vec![
+                        Span::raw(format!("  {label:<22}")),
+                        Span::styled(format!("{:>9}", fmt_size(v)), style),
+                        Span::styled(format!("  {note}"), Style::new().fg(DIM)),
+                    ])
+                };
+                lines.push(row(
+                    "Before (files restored)",
+                    before,
+                    Style::new().fg(ACCENT),
+                    format!("{n_files} files"),
+                ));
+                lines.push(row(
+                    "After (archives)",
+                    after,
+                    Style::new().fg(ACCENT),
+                    format!("{} archive(s)", app.archives.len()),
+                ));
+                lines.push(row(
+                    "Space saved",
+                    saved,
+                    Style::new().fg(SAFE).bold(),
+                    (saved * 100)
+                        .checked_div(before)
+                        .map_or(String::new(), |p| format!("{p} %")),
+                ));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    format!("  {:>9}    {:>9}  {}", "before", "after", "archive"),
+                    Style::new().fg(DIM),
+                )));
             }
             for a in app.archives.iter().take(12) {
                 lines.push(Line::from(vec![
                     Span::styled(
-                        format!("    {:>9}  ", fmt_size(a.restored_size())),
+                        format!("  {:>9} → ", fmt_size(a.restored_size())),
                         Style::new().fg(ACCENT),
                     ),
-                    Span::raw(pad(&a.manifest.title, 50)),
+                    Span::styled(
+                        format!("{:>9}  ", fmt_size(a.archive_size)),
+                        Style::new().fg(ACCENT),
+                    ),
+                    Span::raw(pad(&a.manifest.title, 46)),
                 ]));
+            }
+            if app.archives.len() > 12 {
+                lines.push(Line::from(
+                    format!("  … and {} more", app.archives.len() - 12).fg(DIM),
+                ));
             }
         }
         MenuItem::Space => {
