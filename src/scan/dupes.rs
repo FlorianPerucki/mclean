@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 const PARTIAL: usize = 64 * 1024;
@@ -103,32 +103,76 @@ pub fn find(files: Vec<FileInfo>, home: &Path, progress: &(dyn Fn(&str) + Sync))
         .into_iter()
         .map(|g| {
             let k = keeper_index(&g, home);
-            let keep = &g[k];
-            let name = keep.path.file_name().unwrap().to_string_lossy().to_string();
-            let others: Vec<_> = g
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != k)
-                .map(|(_, f)| f)
-                .collect();
-            let mut fi = Finding::new(
-                Category::Duplicates,
-                format!("dup:{}", keep.path.display()),
-                format!("{} (×{})", name, g.len()),
-            );
-            fi.explanation = format!(
-                "Kept copy: {}. The other {} copies are proposed for deletion. \
-                 If they are APFS clones, the space actually freed may be smaller.",
-                util::pretty(&keep.path),
-                others.len()
-            );
-            fi.paths = others.iter().map(|f| f.path.clone()).collect();
-            fi.size = others.iter().map(|f| f.blocks).sum();
-            fi.risk = Risk::Review;
-            fi.last_used = Some(keep.mtime);
-            fi
+            group_finding(&g, k)
         })
         .collect();
     out.sort_by_key(|x| std::cmp::Reverse(x.size));
     out
+}
+
+/// One set of identical files, `g[k]` being the copy that is kept.
+fn group_finding(g: &[FileInfo], k: usize) -> Finding {
+    let keep = &g[k];
+    let name = keep
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let others: Vec<&FileInfo> = g
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != k)
+        .map(|(_, f)| f)
+        .collect();
+    let mut fi = Finding::new(
+        Category::Duplicates,
+        format!("dup:{}", keep.path.display()),
+        format!("{} (×{})", name, g.len()),
+    );
+    fi.explanation = format!(
+        "Kept copy: {}. The other {} copies are proposed for deletion. \
+         If they are APFS clones, the space actually freed may be smaller.",
+        util::pretty(&keep.path),
+        others.len()
+    );
+    fi.paths = others.iter().map(|f| f.path.clone()).collect();
+    fi.size = others.iter().map(|f| f.blocks).sum();
+    fi.risk = Risk::Review;
+    fi.last_used = Some(keep.mtime);
+    fi.keep = Some(keep.path.clone());
+    fi
+}
+
+/// Updates a duplicate set after some of its files were deleted elsewhere.
+/// If the kept copy is gone, another one becomes the kept copy. Returns false
+/// when fewer than two copies are left (nothing to offer any more).
+pub fn refresh(f: &mut Finding, home: &Path) -> bool {
+    let g: Vec<FileInfo> = f
+        .keep
+        .iter()
+        .chain(f.paths.iter())
+        .filter_map(|p| FileInfo::stat(p))
+        .collect();
+    if g.len() < 2 {
+        return false;
+    }
+    let k = if f.keep.as_ref() == Some(&g[0].path) {
+        0
+    } else {
+        keeper_index(&g, home)
+    };
+    let fresh = group_finding(&g, k);
+    f.id = fresh.id;
+    f.title = fresh.title;
+    f.explanation = fresh.explanation;
+    f.size = fresh.size;
+    f.last_used = fresh.last_used;
+    f.keep = fresh.keep;
+    f.paths = fresh.paths;
+    let left: HashSet<&PathBuf> = f.paths.iter().collect();
+    if let Some(ch) = &mut f.children {
+        ch.retain(|c| left.contains(&c.path));
+    }
+    true
 }

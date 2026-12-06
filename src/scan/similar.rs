@@ -239,11 +239,49 @@ pub fn find(files: Vec<FileInfo>, progress: &(dyn Fn(&str) + Sync)) -> Vec<Findi
     out
 }
 
-fn to_finding(ext: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
+fn to_finding(ext: &str, key: &str, g: Vec<FileInfo>) -> Option<Finding> {
     let size: u64 = g.iter().map(|f| f.blocks).sum();
     if g.len() < MIN_GROUP_FILES || size < MIN_GROUP_BYTES {
         return None;
     }
+    build(ext, key, g)
+}
+
+/// Updates a group after some of its files were deleted elsewhere. Returns
+/// false when fewer than two files are left.
+pub fn refresh(f: &mut Finding) -> bool {
+    let g: Vec<FileInfo> = f.paths.iter().filter_map(|p| FileInfo::stat(p)).collect();
+    if g.len() < 2 {
+        return false;
+    }
+    let Some((ext, key)) =
+        f.id.strip_prefix("sim:")
+            .and_then(|s| s.split_once(':'))
+            .map(|(e, k)| (e.to_string(), k.to_string()))
+    else {
+        return true;
+    };
+    let Some(fresh) = build(&ext, &key, g) else {
+        return false;
+    };
+    f.title = fresh.title;
+    f.explanation = fresh.explanation;
+    f.size = fresh.size;
+    f.last_used = fresh.last_used;
+    f.paths = fresh.paths;
+    let left: std::collections::HashSet<&PathBuf> = f.paths.iter().collect();
+    if let Some(ch) = &mut f.children {
+        ch.retain(|c| left.contains(&c.path));
+    }
+    true
+}
+
+/// The finding for one group, whatever its size.
+fn build(ext: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
+    if g.is_empty() {
+        return None;
+    }
+    let size: u64 = g.iter().map(|f| f.blocks).sum();
     g.sort_by(|a, b| b.blocks.cmp(&a.blocks).then_with(|| a.path.cmp(&b.path)));
 
     // Display pattern from a file whose own key is the reference key.

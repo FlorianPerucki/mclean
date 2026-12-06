@@ -155,12 +155,13 @@ fn main() -> anyhow::Result<()> {
         }
         Some(Cmd::Clean { dry_run, yes }) => {
             let r = scan_blocking(std::io::stderr().is_terminal());
-            let sel: Vec<Finding> = r
-                .findings
-                .iter()
-                .filter(|f| f.risk == Risk::Safe)
-                .filter_map(|f| f.to_job())
-                .collect();
+            let sel: Vec<Finding> = model::dedupe_jobs(
+                r.findings
+                    .iter()
+                    .filter(|f| f.risk == Risk::Safe)
+                    .filter_map(|f| f.to_job())
+                    .collect(),
+            );
             let total: u64 = sel.iter().map(|f| f.size).sum();
             for f in &sel {
                 println!("{:>9}  {}", util::fmt_size(f.size), f.title);

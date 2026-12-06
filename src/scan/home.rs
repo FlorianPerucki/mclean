@@ -113,6 +113,21 @@ pub struct FileInfo {
     pub mtime: i64,
 }
 
+impl FileInfo {
+    /// Fresh metadata for one file (None if it is gone).
+    pub fn stat(p: &Path) -> Option<FileInfo> {
+        let m = std::fs::symlink_metadata(p).ok()?;
+        Some(FileInfo {
+            path: p.to_path_buf(),
+            size: m.len(),
+            blocks: m.blocks() * 512,
+            dev: m.dev(),
+            ino: m.ino(),
+            mtime: m.mtime(),
+        })
+    }
+}
+
 pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
     let home = root.to_path_buf();
     let downloads_dir = home.join("Downloads");
@@ -271,14 +286,10 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
     large.sort_by_key(|x| std::cmp::Reverse(x.size));
 
     // Small and medium files, for the similar-files groups (large ones have
-    // their own category).
+    // their own category). Files also listed as duplicates or downloads stay
+    // in: cleaning them anywhere removes them everywhere.
     let mut similar_candidates: Vec<FileInfo> = small;
-    similar_candidates.extend(
-        files
-            .iter()
-            .filter(|f| f.size < LARGE_FILE_BYTES && !claimed.contains(&f.path))
-            .cloned(),
-    );
+    similar_candidates.extend(files.iter().filter(|f| f.size < LARGE_FILE_BYTES).cloned());
 
     // ── Duplicates ──
     progress("looking for duplicates");
@@ -289,12 +300,8 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
     let duplicates = dupes::find(candidates, &home, progress);
 
     // ── Similar files ──
-    // Extra copies already offered as duplicates are left out, so nothing is
-    // counted twice.
     progress("grouping similar files");
-    let dup_paths: std::collections::HashSet<&PathBuf> =
-        duplicates.iter().flat_map(|d| d.paths.iter()).collect();
-    similar_candidates.retain(|f| f.blocks > 0 && !dup_paths.contains(&f.path));
+    similar_candidates.retain(|f| f.blocks > 0);
     let similar = similar::find(similar_candidates, progress);
 
     // ── Project artifacts ──

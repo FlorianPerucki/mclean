@@ -250,21 +250,18 @@ impl App {
 
     /// Smart clean = every "safe" finding, honouring sub-item selections.
     pub fn smart_items(&self) -> Vec<Finding> {
-        let mut v: Vec<Finding> = self
-            .findings
-            .iter()
-            .filter(|f| f.risk == Risk::Safe)
-            .filter_map(|f| f.to_job())
-            .collect();
-        v.sort_by_key(|f| std::cmp::Reverse(f.size));
-        v
+        jobs(
+            self.findings
+                .iter()
+                .filter(|f| f.risk == Risk::Safe)
+                .filter_map(|f| f.to_job())
+                .collect(),
+        )
     }
 
     /// Everything ticked, in every category.
     pub fn selected_items(&self) -> Vec<Finding> {
-        let mut v: Vec<Finding> = self.findings.iter().filter_map(|f| f.to_job()).collect();
-        v.sort_by_key(|f| std::cmp::Reverse(f.size));
-        v
+        jobs(self.findings.iter().filter_map(|f| f.to_job()).collect())
     }
 
     pub fn health_issues(&self) -> (usize, usize) {
@@ -392,6 +389,8 @@ impl App {
                 f.size >= 100_000 || f.children.as_ref().is_some_and(|c| !c.is_empty())
             });
         }
+        // Files deleted here may also be listed in other categories.
+        crate::scan::forget_missing(&mut self.findings, &util::home());
         if self.screen == Screen::Uninstall
             && let Some(plan) = &self.uninstall
         {
@@ -1189,11 +1188,12 @@ impl App {
                 }
             }
             KeyCode::Enter | KeyCode::Char('c') => {
-                let items: Vec<Finding> = self
-                    .scope_indices(scope)
-                    .iter()
-                    .filter_map(|&i| self.findings[i].to_job())
-                    .collect();
+                let items = jobs(
+                    self.scope_indices(scope)
+                        .iter()
+                        .filter_map(|&i| self.findings[i].to_job())
+                        .collect(),
+                );
                 if items.is_empty() {
                     self.toast =
                         Some("Nothing selected: tick items with Space (or a for all).".into());
@@ -1255,6 +1255,15 @@ impl App {
             self.toast = Some("Command finished — checking again.".into());
         }
     }
+}
+
+/// Jobs biggest first, each file only once (it may be ticked in several
+/// categories).
+fn jobs(mut v: Vec<Finding>) -> Vec<Finding> {
+    v.sort_by_key(|f| std::cmp::Reverse(f.size));
+    let mut v = crate::model::dedupe_jobs(v);
+    v.sort_by_key(|f| std::cmp::Reverse(f.size));
+    v
 }
 
 pub fn move_sel(state: &mut ListState, len: usize, delta: i64) {

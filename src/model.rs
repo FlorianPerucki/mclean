@@ -155,6 +155,9 @@ pub struct Finding {
     pub last_used: Option<i64>,
     /// Plain-English description of what this is.
     pub about: Option<String>,
+    /// File kept on purpose and never offered for deletion (duplicates).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<PathBuf>,
     /// Individual items, filled in when the user expands the finding.
     #[serde(skip)]
     pub children: Option<Vec<SubItem>>,
@@ -178,6 +181,7 @@ impl Finding {
             permanent: false,
             last_used: None,
             about: None,
+            keep: None,
             children: None,
             expanded: false,
         }
@@ -281,6 +285,30 @@ impl Finding {
             }
         }
     }
+}
+
+/// The same file can sit in several findings (a similar-files group and a
+/// duplicate set, say). Keeps each path in the first job that has it, so it
+/// is cleaned and counted once.
+pub fn dedupe_jobs(jobs: Vec<Finding>) -> Vec<Finding> {
+    let mut seen: std::collections::HashSet<PathBuf> = Default::default();
+    jobs.into_iter()
+        .filter_map(|mut j| {
+            if j.contents_only {
+                seen.extend(j.paths.iter().cloned());
+                return Some(j);
+            }
+            let n = j.paths.len();
+            j.paths.retain(|p| seen.insert(p.clone()));
+            if j.paths.is_empty() {
+                return None;
+            }
+            if j.paths.len() != n {
+                j.size = j.paths.iter().map(|p| crate::util::disk_usage(p)).sum();
+            }
+            Some(j)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
@@ -402,5 +430,19 @@ mod tests {
         assert_eq!(j.size, 10);
         f.set_selected(false);
         assert!(f.to_job().is_none());
+    }
+
+    #[test]
+    fn shared_paths_are_cleaned_once() {
+        let mut a = Finding::new(Category::Similar, "a", "a");
+        a.paths = vec!["/x/1".into(), "/x/2".into()];
+        let mut b = Finding::new(Category::Duplicates, "b", "b");
+        b.paths = vec!["/x/2".into()];
+        let mut c = Finding::new(Category::Downloads, "c", "c");
+        c.paths = vec!["/x/2".into(), "/x/3".into()];
+        let jobs = dedupe_jobs(vec![a, b, c]);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].paths.len(), 2);
+        assert_eq!(jobs[1].paths, vec![PathBuf::from("/x/3")]);
     }
 }
