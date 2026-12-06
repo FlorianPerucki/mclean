@@ -10,18 +10,20 @@ pub enum Category {
     Projects,
     Large,
     Duplicates,
+    Similar,
     Downloads,
     Leftovers,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::System,
         Category::Browsers,
         Category::Dev,
         Category::Projects,
         Category::Large,
         Category::Duplicates,
+        Category::Similar,
         Category::Downloads,
         Category::Leftovers,
     ];
@@ -34,6 +36,7 @@ impl Category {
             "projects" => Category::Projects,
             "large" => Category::Large,
             "duplicates" => Category::Duplicates,
+            "similar" => Category::Similar,
             "downloads" => Category::Downloads,
             "leftovers" => Category::Leftovers,
             _ => return None,
@@ -48,6 +51,7 @@ impl Category {
             Category::Projects => "Project build artifacts",
             Category::Large => "Large & old files",
             Category::Duplicates => "Duplicates",
+            Category::Similar => "Similar files",
             Category::Downloads => "Forgotten downloads",
             Category::Leftovers => "App leftovers",
         }
@@ -61,6 +65,7 @@ impl Category {
             Category::Projects => "📦",
             Category::Large => "🐘",
             Category::Duplicates => "👯",
+            Category::Similar => "📚",
             Category::Downloads => "📥",
             Category::Leftovers => "🧩",
         }
@@ -84,6 +89,9 @@ impl Category {
                 "Files over 500 MB in your home folder. Review them one by one: these are YOUR files."
             }
             Category::Duplicates => "Byte-identical files (xxh3 hash). One copy is always kept.",
+            Category::Similar => {
+                "Small files of the same type with look-alike names (screenshots, IMG_1234, log-2024-…) that add up. Heaviest groups first; → lists the files."
+            }
             Category::Downloads => {
                 "Installers (.dmg, .pkg…) and archives left behind in Downloads."
             }

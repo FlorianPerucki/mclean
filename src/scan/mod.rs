@@ -2,6 +2,7 @@ pub mod dupes;
 pub mod health;
 pub mod home;
 pub mod procinfo;
+pub mod similar;
 
 use crate::model::{Finding, HealthItem};
 use crate::{apps, rules, util};
@@ -9,7 +10,7 @@ use std::sync::mpsc::Sender;
 
 pub const STEPS: [&str; 4] = [
     "Caches, logs and developer junk",
-    "Home folder: projects, large files, duplicates",
+    "Home folder: projects, large files, duplicates, similar files",
     "Leftovers of uninstalled apps",
     "Health and configuration",
 ];
@@ -52,6 +53,7 @@ pub fn spawn_all(tx: Sender<ScanMsg>) {
         let mut all = r.projects;
         all.extend(r.large);
         all.extend(r.duplicates);
+        all.extend(r.similar);
         all.extend(r.downloads);
         p(&format!("{} files scanned", r.files_seen));
         let _ = t.send(ScanMsg::Done(1, Payload::Findings(all)));

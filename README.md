@@ -49,6 +49,7 @@ enable your terminal app (Terminal, iTerm2, Ghostty…), then restart mclean.
 | 📦 Project build artifacts | `node_modules`, `target/`, `.venv`, `Pods`, `.build`, `.gradle`… **only when the project file is present** (`package.json`, `Cargo.toml`…) | review (pre-ticked if the project is idle > 90 days) |
 | 🐘 Large & old files | Files > 500 MB, with their last-opened date (Spotlight) | review |
 | 👯 Duplicates | Size → partial hash → full xxh3 hash; one copy is always kept | review |
+| 📚 Similar files | Small files of the same type whose names look alike (digits ignored, Levenshtein distance ≤ 25 % of the name), grouped when they add up to 20 MB+ and 5+ files; `→` lists the files of a group | review |
 | 📥 Forgotten downloads | `.dmg` / `.pkg` older than 14 days, old archives | safe / review |
 | 🧩 App leftovers | Preferences, containers, Application Support of apps whose vendor has **no installed app at all** | review |
 | 📤 Uninstall | The app + its preferences, caches, containers, launch agents… | manual |
@@ -196,8 +197,9 @@ src/
 ├── util.rs          disk usage, glob, commands with timeout
 ├── scan/
 │   ├── mod.rs       runs the 4 scans in parallel
-│   ├── home.rs      home folder walk (projects, large files, downloads)
+│   ├── home.rs      home folder walk (projects, large files, downloads, similar files)
 │   ├── dupes.rs     duplicates
+│   ├── similar.rs   groups of similar small files (Levenshtein on names)
 │   └── health.rs    health checks
 └── tui/             ratatui UI (menu, categories, health, uninstall, disk space)
 ```

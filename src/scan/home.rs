@@ -1,8 +1,8 @@
 //! Single walk of the home folder: project artifacts, large files, duplicate
-//! candidates and forgotten downloads.
+//! candidates, groups of similar files and forgotten downloads.
 
 use crate::model::{Category, Finding, Risk};
-use crate::scan::dupes;
+use crate::scan::{dupes, similar};
 use crate::util;
 use rayon::prelude::*;
 use std::os::unix::fs::MetadataExt;
@@ -98,6 +98,7 @@ pub struct HomeScan {
     pub projects: Vec<Finding>,
     pub large: Vec<Finding>,
     pub duplicates: Vec<Finding>,
+    pub similar: Vec<Finding>,
     pub downloads: Vec<Finding>,
     pub files_seen: u64,
 }
@@ -161,6 +162,8 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
         });
 
     let files: Mutex<Vec<FileInfo>> = Mutex::new(Vec::new());
+    // Files too small for the other checks, kept for the similar-files groups.
+    let small: Mutex<Vec<FileInfo>> = Mutex::new(Vec::new());
     let seen = AtomicU64::new(0);
     for entry in walker.into_iter().flatten() {
         let n = seen.fetch_add(1, Ordering::Relaxed);
@@ -174,19 +177,25 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
         if m.dev() != root_dev {
             continue; // another volume mounted inside the home folder
         }
-        if m.len() < DUPE_MIN_BYTES {
+        if m.len() < similar::MIN_FILE_BYTES {
             continue;
         }
-        files.lock().unwrap().push(FileInfo {
+        let info = FileInfo {
             path: entry.path(),
             size: m.len(),
             blocks: m.blocks() * 512,
             dev: m.dev(),
             ino: m.ino(),
             mtime: m.mtime(),
-        });
+        };
+        if m.len() < DUPE_MIN_BYTES {
+            small.lock().unwrap().push(info);
+        } else {
+            files.lock().unwrap().push(info);
+        }
     }
     let files = files.into_inner().unwrap();
+    let small = small.into_inner().unwrap();
     let files_seen = seen.load(Ordering::Relaxed);
 
     // ── Forgotten downloads ──
@@ -261,6 +270,16 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
     large.retain(|f| f.size > 1);
     large.sort_by_key(|x| std::cmp::Reverse(x.size));
 
+    // Small and medium files, for the similar-files groups (large ones have
+    // their own category).
+    let mut similar_candidates: Vec<FileInfo> = small;
+    similar_candidates.extend(
+        files
+            .iter()
+            .filter(|f| f.size < LARGE_FILE_BYTES && !claimed.contains(&f.path))
+            .cloned(),
+    );
+
     // ── Duplicates ──
     progress("looking for duplicates");
     let candidates: Vec<FileInfo> = files
@@ -268,6 +287,15 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
         .filter(|f| f.blocks > 0 && !claimed.contains(&f.path))
         .collect();
     let duplicates = dupes::find(candidates, &home, progress);
+
+    // ── Similar files ──
+    // Extra copies already offered as duplicates are left out, so nothing is
+    // counted twice.
+    progress("grouping similar files");
+    let dup_paths: std::collections::HashSet<&PathBuf> =
+        duplicates.iter().flat_map(|d| d.paths.iter()).collect();
+    similar_candidates.retain(|f| f.blocks > 0 && !dup_paths.contains(&f.path));
+    let similar = similar::find(similar_candidates, progress);
 
     // ── Project artifacts ──
     progress("measuring project artifacts");
@@ -313,6 +341,7 @@ pub fn scan(root: &Path, progress: &(dyn Fn(&str) + Sync)) -> HomeScan {
         projects,
         large,
         duplicates,
+        similar,
         downloads,
         files_seen,
     }

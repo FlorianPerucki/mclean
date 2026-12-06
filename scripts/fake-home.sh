@@ -33,6 +33,12 @@ blob Documents/photo.jpg 3000000
 cp Documents/photo.jpg "Downloads/photo copy.jpg"
 cp Documents/photo.jpg "Desktop/photo.jpg" 2>/dev/null || { mkdir -p Desktop; cp Documents/photo.jpg Desktop/photo.jpg; }
 
+# Similar files: small one by one, heavy together.
+for i in $(seq 10 28); do blob "Desktop/Screenshot 2026-11-$i at 10.$i.07.png" 1200000; done
+blob "Desktop/Screenshot 2026-11-12 at 10.12.07 (2).png" 1200000
+for i in $(seq 1000 1059); do blob "Pictures/Export/IMG_$i.HEIC" 450000; done
+for i in $(seq 1 12); do blob "Documents/logs/server-2026-10-$i.log" 200000; done
+
 blob "Library/Application Support/com.oldvendor.gone/db" 2000000
 mkdir -p Library/Preferences Library/LaunchAgents
 echo '<?xml version="1.0"?><plist version="1.0"><dict/></plist>' > Library/Preferences/com.oldvendor.gone.plist
