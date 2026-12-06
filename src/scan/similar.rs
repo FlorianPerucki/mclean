@@ -419,6 +419,90 @@ fn build(ty: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
     Some(fi)
 }
 
+/// Zipping a group whose files all sit in the same folder.
+pub struct ZipPlan {
+    pub dir: PathBuf,
+    /// Archive to create, next to the files (never overwrites one).
+    pub zip: PathBuf,
+    /// File names, relative to `dir`.
+    pub names: Vec<String>,
+}
+
+impl ZipPlan {
+    /// The command, reading the file names from `list` (one per line).
+    pub fn command(&self, list: &Path) -> String {
+        let zip = self.zip.file_name().unwrap_or_default().to_string_lossy();
+        format!(
+            "cd {} && zip {} -@ < {}",
+            util::sh_quote(&self.dir.to_string_lossy()),
+            util::sh_quote(&zip),
+            util::sh_quote(&list.to_string_lossy())
+        )
+    }
+}
+
+/// A zip is offered only when every file of the group is in one folder.
+pub fn zip_plan(f: &Finding) -> Option<ZipPlan> {
+    if f.category != Category::Similar || f.paths.len() < 2 {
+        return None;
+    }
+    let dir = f.paths[0].parent()?;
+    if !f.paths.iter().all(|p| p.parent() == Some(dir)) {
+        return None;
+    }
+    let names: Vec<String> = f
+        .paths
+        .iter()
+        .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect::<Option<_>>()?;
+    if names.iter().any(|n| n.contains('\n')) {
+        return None;
+    }
+    let base = zip_base_name(&f.title);
+    let mut zip = dir.join(format!("{base}.zip"));
+    let mut n = 2;
+    while std::fs::symlink_metadata(&zip).is_ok() {
+        zip = dir.join(format!("{base} {n}.zip"));
+        n += 1;
+    }
+    Some(ZipPlan {
+        dir: dir.to_path_buf(),
+        zip,
+        names,
+    })
+}
+
+/// Archive name from a group title: "M#_doc_cours_#.{docx,pdf}  (×22)"
+/// gives "M_doc_cours", "Screenshot #-#-# at #.#.#.png  (×20)" gives
+/// "Screenshot at".
+pub fn zip_base_name(title: &str) -> String {
+    let pattern = title.rsplit_once("  (×").map_or(title, |(p, _)| p);
+    let stem = match pattern.rfind(".{") {
+        Some(i) => &pattern[..i],
+        None => pattern.rsplit_once('.').map_or(pattern, |(s, _)| s),
+    };
+    let is_sep = |c: char| c == ' ' || c == '_' || c == '-' || c == '.';
+    let mut out = String::new();
+    let mut in_sep = false;
+    for c in stem.chars().filter(|&c| c != '#' && c != '/' && c != ':') {
+        if is_sep(c) {
+            if !in_sep {
+                out.push(c);
+            }
+            in_sep = true;
+        } else {
+            out.push(c);
+            in_sep = false;
+        }
+    }
+    let out = out.trim_matches(is_sep);
+    if out.is_empty() {
+        "similar files".into()
+    } else {
+        out.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,6 +623,40 @@ mod tests {
         );
         assert_eq!(file_type("PDF".to_lowercase().as_str()), "documents");
         assert_eq!(file_type("drawio"), ".drawio");
+    }
+
+    #[test]
+    fn zip_names() {
+        assert_eq!(
+            zip_base_name("M#_doc_cours_#.{docx,pdf}  (×22)"),
+            "M_doc_cours"
+        );
+        assert_eq!(
+            zip_base_name("Screenshot #-#-# at #.#.#.png  (×20)"),
+            "Screenshot at"
+        );
+        assert_eq!(zip_base_name("IMG_#.heic  (×60)"), "IMG");
+        assert_eq!(zip_base_name("#_#_#-#.pdf  (×36)"), "similar files");
+    }
+
+    #[test]
+    fn zip_only_when_one_folder() {
+        let d = std::env::temp_dir().join(format!("mclean-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("IMG.zip"), b"").unwrap();
+        let mut f = Finding::new(Category::Similar, "sim:images:img #", "IMG_#.heic  (×3)");
+        f.paths = ["IMG_1.heic", "IMG_2.heic", "it's.heic"]
+            .map(|n| d.join(n))
+            .to_vec();
+        let plan = zip_plan(&f).unwrap();
+        assert_eq!(plan.zip, d.join("IMG 2.zip"), "never overwrites an archive");
+        assert_eq!(plan.names, ["IMG_1.heic", "IMG_2.heic", "it's.heic"]);
+        let cmd = plan.command(Path::new("/tmp/list"));
+        assert!(cmd.ends_with("zip 'IMG 2.zip' -@ < '/tmp/list'"), "{cmd}");
+        f.paths.push(d.join("sub/IMG_3.heic"));
+        assert!(zip_plan(&f).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -175,6 +175,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Menu => {
             "↑↓ · Enter open · s smart · m select manually · d delete selected · e disk · u uninstall · ? help · q quit"
         }
+        Screen::Category(Category::Similar) => {
+            "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · z zip · o Finder · p mode · Esc back"
+        }
         Screen::Category(_) | Screen::Smart => {
             "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · o Finder · p mode · Esc back"
         }
@@ -765,6 +768,18 @@ fn draw_category(f: &mut Frame, app: &mut App, area: Rect, scope: Option<Categor
                 ]));
             }
             lines.push(Line::from(fd.explanation.clone()));
+            if let Some(plan) = crate::scan::similar::zip_plan(fd) {
+                lines.push(Line::from(vec![
+                    Span::styled("z", Style::new().fg(ACCENT).bold()),
+                    Span::styled(
+                        format!(
+                            ": all in one folder, zip them into {}",
+                            util::pretty(&plan.zip)
+                        ),
+                        Style::new().fg(ACCENT),
+                    ),
+                ]));
+            }
             if let Some(lu) = fd.last_used {
                 lines.push(Line::from(Span::styled(
                     format!("Modified / used: {}", util::fmt_age(lu)),
@@ -1260,8 +1275,6 @@ fn draw_modal(f: &mut Frame, app: &App, m: &Modal) {
             );
         }
         Modal::ConfirmShell { label, cmd } => {
-            let r = centered(area, 84, 11);
-            clear_band(f, r);
             let lines = vec![
                 Line::from(""),
                 Line::from(format!("  {label}").bold()),
@@ -1283,6 +1296,10 @@ fn draw_modal(f: &mut Frame, app: &App, m: &Modal) {
                     " cancel".into(),
                 ]),
             ];
+            // Tall enough for long commands once wrapped (borders: +2).
+            let h = wrapped_height(&lines, 84u16.min(area.width.saturating_sub(2)) - 2) + 2;
+            let r = centered(area, 84, h.max(11));
+            clear_band(f, r);
             f.render_widget(
                 Paragraph::new(lines)
                     .wrap(Wrap { trim: false })
@@ -1344,6 +1361,7 @@ fn draw_modal(f: &mut Frame, app: &App, m: &Modal) {
                 ("Space", "tick / untick"),
                 ("a", "tick / untick everything"),
                 ("o", "show in Finder"),
+                ("z", "zip a similar-files group (when all in one folder)"),
                 ("p", "switch Trash ⇄ permanent deletion"),
                 ("s", "smart clean (menu)"),
                 ("m", "select manually: untick everything (menu)"),

@@ -126,6 +126,8 @@ pub struct App {
     job_rx: Option<Receiver<JobMsg>>,
     job_from_findings: bool,
     pending_shell: Option<String>,
+    /// Archive being created by the last zip command.
+    pending_zip: Option<(std::path::PathBuf, u64)>,
     pub quit: bool,
 }
 
@@ -178,6 +180,7 @@ impl App {
             job_rx: None,
             job_from_findings: false,
             pending_shell: None,
+            pending_zip: None,
             quit: false,
         }
     }
@@ -1187,6 +1190,41 @@ impl App {
                     self.reveal(&p);
                 }
             }
+            KeyCode::Char('z') => {
+                let i = match cur {
+                    Some(Row::Finding(i)) | Some(Row::Child(i, _)) => i,
+                    None => return,
+                };
+                let f = &self.findings[i];
+                if f.category != Category::Similar {
+                    return;
+                }
+                let Some(plan) = crate::scan::similar::zip_plan(f) else {
+                    self.toast = Some("These files are in several folders: no zip offered.".into());
+                    return;
+                };
+                if !util::has_cmd("zip") {
+                    self.toast = Some("The zip command is not installed.".into());
+                    return;
+                }
+                let list =
+                    std::env::temp_dir().join(format!("mclean-zip-{}.txt", std::process::id()));
+                let mut body = plan.names.join("\n");
+                body.push('\n');
+                if let Err(e) = std::fs::write(&list, body) {
+                    self.toast = Some(format!("Could not write the file list: {e}"));
+                    return;
+                }
+                self.pending_zip = Some((plan.zip.clone(), f.size));
+                self.modal = Some(Modal::ConfirmShell {
+                    label: format!(
+                        "Zip these {} files into {} (the originals stay where they are)",
+                        plan.names.len(),
+                        util::pretty(&plan.zip)
+                    ),
+                    cmd: plan.command(&list),
+                });
+            }
             KeyCode::Enter | KeyCode::Char('c') => {
                 let items = jobs(
                     self.scope_indices(scope)
@@ -1240,7 +1278,7 @@ impl App {
             },
             Some(Modal::ConfirmShell { label, cmd }) => match k.code {
                 KeyCode::Char('y') | KeyCode::Enter => self.pending_shell = Some(cmd),
-                KeyCode::Char('n') | KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Char('n') | KeyCode::Esc | KeyCode::Char('q') => self.pending_zip = None,
                 _ => self.modal = Some(Modal::ConfirmShell { label, cmd }),
             },
             Some(m @ Modal::Running { .. }) => self.modal = Some(m), // cannot be interrupted
@@ -1250,6 +1288,17 @@ impl App {
 
     fn after_shell(&mut self) {
         self.disk = disk();
+        if let Some((zip, before)) = self.pending_zip.take() {
+            self.toast = Some(match std::fs::metadata(&zip) {
+                Ok(m) => format!(
+                    "Created {} ({} for {} of files). Tick the group and clean to move the originals to the Trash.",
+                    util::pretty(&zip),
+                    util::fmt_size(m.len()),
+                    util::fmt_size(before)
+                ),
+                Err(_) => "No archive was created.".into(),
+            });
+        }
         if self.screen == Screen::Health {
             self.rescan_health();
             self.toast = Some("Command finished — checking again.".into());

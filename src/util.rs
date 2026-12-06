@@ -231,6 +231,11 @@ pub fn run_full(cmd: &str, args: &[&str], timeout: Duration, any_status: bool) -
     }
 }
 
+/// Quotes a string for /bin/sh.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 pub fn run(cmd: &str, args: &[&str]) -> Option<String> {
     run_full(cmd, args, Duration::from_secs(10), false)
 }
