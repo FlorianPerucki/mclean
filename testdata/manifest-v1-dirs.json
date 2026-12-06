@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "title": "M162-arielle",
+  "created": 1796800000,
+  "entries": [
+    {
+      "name": "files/00001/cours.pdf",
+      "path": "/Users/florian/Downloads/M162-arielle/Semaine 1/cours.pdf",
+      "size": 3,
+      "blocks": 4096,
+      "mtime": 1795000000,
+      "mode": 420
+    }
+  ],
+  "dirs": [
+    "/Users/florian/Downloads/M162-arielle",
+    "/Users/florian/Downloads/M162-arielle/Semaine 1",
+    "/Users/florian/Downloads/M162-arielle/Semaine 2/vide"
+  ]
+}

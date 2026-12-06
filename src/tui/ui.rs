@@ -182,7 +182,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         Screen::Restore => "↑↓ · Enter restore · o show in Finder · r refresh · Esc back",
         Screen::Category(_) | Screen::Smart => {
-            "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · o Finder · p mode · r refresh · Esc back"
+            "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · A archive · o Finder · p mode · r refresh · Esc back"
         }
         Screen::Health if app.health_pick.is_some() => {
             "↑↓ · Space tick · a all · Enter run on ticked · ← back to the list"
@@ -193,7 +193,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         Screen::Uninstall => "↑↓ · Space tick · Enter uninstall · o Finder · r refresh · Esc back",
         Screen::Space => {
-            "↑↓ · Enter/→ open · ← up · Space mark · d delete marked (or current) · u unmark all · o Finder · r refresh · Esc menu"
+            "↑↓ · Enter/→ open · ← up · Space mark · d delete · A archive (marked or current) · u unmark all · o Finder · r refresh · Esc menu"
         }
     };
     f.render_widget(
@@ -573,7 +573,7 @@ fn draw_menu(f: &mut Frame, app: &mut App, area: Rect) {
             lines.push(Line::from("  Archives & restore".bold()));
             lines.push(Line::from(""));
             lines.push(Line::from(
-                "  Similar-files groups archived with A (in a category) are packed into",
+                "  Files, groups and folders archived with A (categories, disk explorer) go into",
             ));
             lines.push(Line::from(format!(
                 "  compressed zips in {}, which remember where each file was.",

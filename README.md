@@ -55,7 +55,7 @@ enable your terminal app (Terminal, iTerm2, Ghostty…), then restart mclean.
 | 📤 Uninstall | The app + its preferences, caches, containers, launch agents… | manual |
 | 🩺 Health | Disk space, FileVault, firewall, Gatekeeper, SIP, updates, Time Machine, APFS snapshots, swap, memory, battery, Spotlight, broken or unsigned launch agents, corrupted preferences, broken links, Homebrew, Docker, Xcode simulators | — |
 | 📊 Disk space | Size-sorted explorer, folder by folder (ncdu / Space Lens style) | — |
-| 💾 Archives & restore | Similar-files groups archived with `A` into `~/.mclean`; restore puts every file back | — |
+| 💾 Archives & restore | Files, groups and folders archived with `A` into `~/.mclean`; restore puts every file back | — |
 
 ### A quick tour
 
@@ -124,10 +124,14 @@ everything marked after a confirmation (or the current line when nothing is mark
 
 ### Archives and restore
 
-In **Similar files**, `A` archives the group under the cursor, even when its files are
-spread over several folders: they are packed into one zip in `~/.mclean` (already
+`A` archives what is under the cursor, from any list: a similar-files group (even spread
+over several folders), any item of a category, a sub-item, or in the disk explorer the
+highlighted file or folder (or every marked item). Folders are taken whole, sub-folders and
+empty folders included; symlinks inside stay where they are. Everything is packed into one
+zip in `~/.mclean` (already
 compressed formats such as JPEG, MP3 or DOCX are stored, the rest is deflated), along with
-`mclean-manifest.json`, which records where each file was, its size, date and permissions.
+`mclean-manifest.json`, which records where each file was, its size, date and permissions,
+plus the folders to recreate. Folders left empty are removed.
 The zip is read back in full (CRC check) before the originals are deleted; a file that
 changed meanwhile is left in place and kept out of the archive. The archives are plain zips:
 Finder or `unzip` open them too.
@@ -139,7 +143,8 @@ A file is never written over something that sits at its place: it is skipped, th
 restored, and the archive then keeps only what could not be restored. Every archived and
 restored file is written to the journal.
 
-The manifest format is frozen by tests against `testdata/manifest-v1.json`: archives already
+The manifest format is frozen by tests against `testdata/manifest-v1.json` and
+`testdata/manifest-v1-dirs.json`: archives already
 on disk must always restore. Adding a field is fine if it has `#[serde(default)]`; renaming,
 removing or retyping one means a new format version, while still reading the old ones.
 
@@ -157,7 +162,7 @@ removing or retyping one means a new format version, while still reading the old
 | `a` | tick / untick everything |
 | `o` | show in Finder |
 | `z` | similar files: zip a group whose files share one folder |
-| `A` | similar files: archive a group into `~/.mclean` (restorable) |
+| `A` | archive the current item, group or folder into `~/.mclean` (disk explorer: the marked items, or the current one); restorable |
 | `p` | switch Trash ⇄ permanent deletion |
 | `s` `m` `d` | smart clean, select manually, delete selected (from the menu) |
 | `e` `u` | explore disk space, uninstall (from the menu) |

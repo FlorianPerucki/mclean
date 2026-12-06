@@ -88,15 +88,16 @@ pub enum Modal {
 
 /// What a confirmed `Modal::Ask` does.
 pub enum Action {
-    /// Archive the files of this finding (by id) into ~/.mclean.
-    Archive(String),
+    /// Archive these files and folders into ~/.mclean.
+    Archive { title: String, paths: Vec<PathBuf> },
     /// Put the files of this archive back in place.
     Restore(PathBuf),
 }
 
 /// Messages from an archive or restore running in the background.
 pub enum BgMsg {
-    Progress(usize, String),
+    /// Done, total, current item.
+    Progress(usize, usize, String),
     Archived(Result<archive::ArchiveReport, String>),
     Restored(PathBuf, Result<archive::RestoreReport, String>),
 }
@@ -523,10 +524,17 @@ impl App {
         if let Some(rx) = &self.bg_rx {
             while let Ok(m) = rx.try_recv() {
                 match m {
-                    BgMsg::Progress(i, t) => {
-                        if let Some(Modal::Running { current, done, .. }) = &mut self.modal {
+                    BgMsg::Progress(i, n, t) => {
+                        if let Some(Modal::Running {
+                            current,
+                            done,
+                            total,
+                            ..
+                        }) = &mut self.modal
+                        {
                             *current = t;
                             *done = i;
+                            *total = n;
                         }
                     }
                     other => bg_done = Some(other),
@@ -742,17 +750,11 @@ impl App {
             total,
         });
         match action {
-            Action::Archive(id) => {
-                let Some(f) = self.findings.iter().find(|f| f.id == id) else {
-                    self.modal = None;
-                    self.bg_rx = None;
-                    return;
-                };
-                let (title, paths) = (f.title.clone(), f.paths.clone());
+            Action::Archive { title, paths } => {
                 std::thread::spawn(move || {
                     let t = tx.clone();
-                    let r = archive::create(&title, &paths, &mut |i, s| {
-                        let _ = t.send(BgMsg::Progress(i, s.to_string()));
+                    let r = archive::create(&title, &paths, &mut |i, n, s| {
+                        let _ = t.send(BgMsg::Progress(i, n, s.to_string()));
                     });
                     let _ = tx.send(BgMsg::Archived(r));
                 });
@@ -760,8 +762,8 @@ impl App {
             Action::Restore(path) => {
                 std::thread::spawn(move || {
                     let t = tx.clone();
-                    let r = archive::restore(&path, &mut |i, s| {
-                        let _ = t.send(BgMsg::Progress(i, s.to_string()));
+                    let r = archive::restore(&path, &mut |i, n, s| {
+                        let _ = t.send(BgMsg::Progress(i, n, s.to_string()));
                     });
                     let _ = tx.send(BgMsg::Restored(path, r));
                 });
@@ -801,6 +803,10 @@ impl App {
                 errors = rep.skipped;
                 self.cleaned_session += rep.original.saturating_sub(rep.archive_size);
                 crate::scan::forget_missing(&mut self.findings, &util::home());
+                if let Some(sp) = &mut self.space {
+                    sp.refresh();
+                    sp.prune_marks();
+                }
             }
             BgMsg::Restored(_, Err(e)) => {
                 title = "Restore failed";
@@ -808,6 +814,9 @@ impl App {
                 errors = vec![];
             }
             BgMsg::Restored(path, Ok(rep)) => {
+                if let Some(sp) = &mut self.space {
+                    sp.refresh();
+                }
                 title = "Restored";
                 lines.push(format!("{} file(s) back in place.", rep.restored.len()));
                 if rep.archive_removed {
@@ -1418,6 +1427,29 @@ impl App {
                             self.reveal(&p);
                         }
                     }
+                    KeyCode::Char('A') => {
+                        // The marked items, or the one under the cursor.
+                        let mut items = sp.marked_roots();
+                        if items.is_empty() {
+                            items.extend(sp.current());
+                        }
+                        items.sort();
+                        let Some((first, _)) = items.first().cloned() else {
+                            return;
+                        };
+                        let size = items.iter().map(|(_, s)| s).sum();
+                        let name = |p: &std::path::Path| {
+                            p.file_name()
+                                .map_or_else(|| util::pretty(p), |n| n.to_string_lossy().into())
+                        };
+                        let title = if items.len() == 1 {
+                            name(&first)
+                        } else {
+                            format!("{} and {} more", name(&first), items.len() - 1)
+                        };
+                        let paths = items.into_iter().map(|(p, _)| p).collect();
+                        self.ask_archive(title, paths, size);
+                    }
                     KeyCode::Char(' ') => {
                         if let Some((p, s)) = sp.current() {
                             if sp.is_marked(&p) {
@@ -1677,40 +1709,25 @@ impl App {
                 }
             }
             KeyCode::Char('A') => {
-                let i = match cur {
-                    Some(Row::Finding(i)) | Some(Row::Child(i, _)) => i,
+                let (title, paths, size) = match cur {
+                    Some(Row::Finding(i)) => {
+                        let f = &self.findings[i];
+                        (f.title.clone(), f.item_paths(), f.size)
+                    }
+                    Some(Row::Child(i, j)) => {
+                        let Some(c) = self.findings[i].children.as_ref().and_then(|ch| ch.get(j))
+                        else {
+                            return;
+                        };
+                        let name = c
+                            .path
+                            .file_name()
+                            .map_or_else(|| util::pretty(&c.path), |n| n.to_string_lossy().into());
+                        (name, vec![c.path.clone()], c.size)
+                    }
                     None => return,
                 };
-                let f = &self.findings[i];
-                if f.category != Category::Similar {
-                    self.toast = Some("Archiving works on similar-files groups.".into());
-                    return;
-                }
-                let mut dirs: Vec<&std::path::Path> =
-                    f.paths.iter().filter_map(|p| p.parent()).collect();
-                dirs.sort();
-                dirs.dedup();
-                self.modal = Some(Modal::Ask {
-                    title: "Archive".into(),
-                    lines: vec![
-                        format!(
-                            "Archive the {} files of {} ({}), from {} folder(s),",
-                            f.paths.len(),
-                            f.title,
-                            util::fmt_size(f.size),
-                            dirs.len()
-                        ),
-                        format!(
-                            "into one compressed zip in {} that remembers where each file was.",
-                            util::pretty(&archive::dir())
-                        ),
-                        String::new(),
-                        "The archive is read back and checked, then the originals are deleted."
-                            .into(),
-                        "Restore puts them all back in place (menu: 💾 Archives & restore).".into(),
-                    ],
-                    action: Action::Archive(f.id.clone()),
-                });
+                self.ask_archive(title, paths, size);
             }
             KeyCode::Char('z') => {
                 let i = match cur {
@@ -1810,11 +1827,7 @@ impl App {
             }) => match k.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
                     let total = match &action {
-                        Action::Archive(id) => self
-                            .findings
-                            .iter()
-                            .find(|f| &f.id == id)
-                            .map_or(0, |f| f.paths.len()),
+                        Action::Archive { paths, .. } => paths.len(),
                         Action::Restore(p) => self
                             .archives
                             .iter()
@@ -1822,7 +1835,7 @@ impl App {
                             .map_or(0, |a| a.manifest.entries.len()),
                     };
                     let t = match &action {
-                        Action::Archive(_) => "Archiving",
+                        Action::Archive { .. } => "Archiving",
                         Action::Restore(_) => "Restoring",
                     };
                     self.start_bg(t.into(), total, action);
@@ -1839,6 +1852,53 @@ impl App {
             Some(m @ Modal::Running { .. }) => self.modal = Some(m), // cannot be interrupted
             Some(Modal::Message { .. }) | Some(Modal::Help) | None => {}
         }
+    }
+
+    /// Asks before archiving files and folders (from any list).
+    fn ask_archive(&mut self, title: String, paths: Vec<PathBuf>, size: u64) {
+        let refused: Vec<String> = paths
+            .iter()
+            .filter_map(|p| actions::check_safe(p).err())
+            .collect();
+        if refused.len() == paths.len() {
+            self.toast = Some(format!(
+                "Not allowed: {}",
+                refused.first().cloned().unwrap_or_default()
+            ));
+            return;
+        }
+        let folders = paths.iter().filter(|p| p.is_dir()).count();
+        let mut parents: Vec<&std::path::Path> = paths.iter().filter_map(|p| p.parent()).collect();
+        parents.sort();
+        parents.dedup();
+        let what = match (paths.len(), folders) {
+            (1, 1) => format!(
+                "the folder {} and everything in it",
+                util::pretty(&paths[0])
+            ),
+            (1, _) => util::pretty(&paths[0]),
+            (n, 0) => format!("{n} files of {title}"),
+            (n, f) => format!("{n} items of {title} ({f} folder(s), taken whole)"),
+        };
+        let from = if parents.len() > 1 {
+            format!(", from {} folders", parents.len())
+        } else {
+            String::new()
+        };
+        self.modal = Some(Modal::Ask {
+            title: "Archive".into(),
+            lines: vec![
+                format!("Archive {what} ({}){from},", util::fmt_size(size)),
+                format!(
+                    "into one compressed zip in {} that remembers where each file was.",
+                    util::pretty(&archive::dir())
+                ),
+                String::new(),
+                "The archive is read back and checked, then the originals are deleted.".into(),
+                "Restore puts them all back in place (menu: 💾 Archives & restore).".into(),
+            ],
+            action: Action::Archive { title, paths },
+        });
     }
 
     fn on_restore_key(&mut self, k: KeyEvent) {

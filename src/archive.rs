@@ -1,6 +1,6 @@
-//! Compressed archives in `~/.mclean`: files are packed into a zip that also
-//! records where each one came from (`mclean-manifest.json` inside the zip),
-//! then the originals are deleted. Restoring puts every file back in place
+//! Compressed archives in `~/.mclean`: files and whole folders are packed
+//! into a zip that also records where each file came from
+//! (`mclean-manifest.json` inside the zip), then the originals are deleted. Restoring puts every file back in place
 //! and deletes the archive; files that cannot be restored stay in it.
 //!
 //! The archives are plain zips: Finder or `unzip` can open them too.
@@ -56,6 +56,10 @@ pub struct Manifest {
     pub title: String,
     pub created: i64,
     pub entries: Vec<Entry>,
+    /// Folders archived whole (and their sub-folders, empty ones included):
+    /// recreated on restore. Absent from archives of single files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<PathBuf>,
 }
 
 /// One archive of `~/.mclean`, as listed in the Restore screen.
@@ -156,7 +160,8 @@ fn write_zip(
     dest: &Path,
     title: &str,
     files: &[(PathBuf, std::fs::Metadata)],
-    progress: &mut dyn FnMut(usize, &str),
+    dirs: &[PathBuf],
+    progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<(Manifest, Vec<(PathBuf, String)>), String> {
     let out = File::create(dest).map_err(|e| format!("cannot create the archive: {e}"))?;
     let mut z = ZipWriter::new(out);
@@ -167,7 +172,7 @@ fn write_zip(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        progress(i, &file_name);
+        progress(i, files.len(), &file_name);
         let mut src = match File::open(p) {
             Ok(f) => f,
             Err(e) => {
@@ -215,6 +220,7 @@ fn write_zip(
         title: title.to_string(),
         created: util::now(),
         entries,
+        dirs: dirs.to_vec(),
     };
     write_manifest(&mut z, &manifest)?;
     let out = z.finish().map_err(|e| e.to_string())?;
@@ -285,33 +291,77 @@ fn keep_only(path: &Path, m: &Manifest, keep: &[Entry]) -> Result<(), String> {
     res
 }
 
-/// Archives these files into `~/.mclean`, then deletes the originals.
+/// Archives these files and folders (taken whole) into `~/.mclean`, then
+/// deletes the originals. `progress` gets (done, total, current name).
 pub fn create(
     title: &str,
     paths: &[PathBuf],
-    progress: &mut dyn FnMut(usize, &str),
+    progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<ArchiveReport, String> {
     create_in(&dir(), title, paths, progress)
+}
+
+/// Files and folders under `root`, without following symlinks. Anything
+/// else (links, sockets…) is reported and stays where it is.
+fn walk(
+    root: &Path,
+    files: &mut Vec<(PathBuf, std::fs::Metadata)>,
+    dirs: &mut Vec<PathBuf>,
+    skipped: &mut Vec<(PathBuf, String)>,
+) {
+    dirs.push(root.to_path_buf());
+    let rd = match std::fs::read_dir(root) {
+        Ok(rd) => rd,
+        Err(e) => {
+            skipped.push((root.to_path_buf(), format!("cannot read the folder: {e}")));
+            return;
+        }
+    };
+    let mut kids: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    kids.sort();
+    for p in kids {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => walk(&p, files, dirs, skipped),
+            Ok(m) if m.is_file() => files.push((p, m)),
+            Ok(_) => skipped.push((p, "not a regular file: left in place".into())),
+            Err(e) => skipped.push((p, e.to_string())),
+        }
+    }
 }
 
 fn create_in(
     d: &Path,
     title: &str,
     paths: &[PathBuf],
-    progress: &mut dyn FnMut(usize, &str),
+    progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<ArchiveReport, String> {
     let mut rep = ArchiveReport::default();
     let mut files = Vec::new();
+    let mut dirs = Vec::new();
     for p in paths {
         if let Err(e) = actions::check_safe(p) {
             rep.skipped.push((p.clone(), format!("refused: {e}")));
             continue;
         }
+        if p.starts_with(d) {
+            rep.skipped
+                .push((p.clone(), "refused: this is where archives live".into()));
+            continue;
+        }
         match std::fs::symlink_metadata(p) {
             Ok(m) if m.is_file() => files.push((p.clone(), m)),
+            Ok(m) if m.is_dir() => walk(p, &mut files, &mut dirs, &mut rep.skipped),
             Ok(_) => rep.skipped.push((p.clone(), "not a regular file".into())),
             Err(e) => rep.skipped.push((p.clone(), e.to_string())),
         }
+    }
+    // The same file reached twice (a folder and a file inside it) is taken once.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|(p, _)| seen.insert(p.clone()));
+    dirs.sort();
+    dirs.dedup();
+    if files.is_empty() && !dirs.is_empty() {
+        return Err("only empty folders: nothing to archive".into());
     }
     if files.is_empty() {
         return Err("nothing to archive".into());
@@ -336,7 +386,7 @@ fn create_in(
         n += 1;
     }
     let tmp = dest.with_extension("zip.part");
-    let (manifest, skipped) = match write_zip(&tmp, title, &files, progress) {
+    let (manifest, skipped) = match write_zip(&tmp, title, &files, &dirs, progress) {
         Ok(x) => x,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -375,6 +425,16 @@ fn create_in(
             Err(err) => rep
                 .skipped
                 .push((e.path.clone(), format!("could not delete: {err}"))),
+        }
+    }
+    // Folders left empty go too, deepest first (restore recreates them).
+    for dpath in manifest.dirs.iter().rev() {
+        if std::fs::remove_dir(dpath).is_ok() {
+            log.push(format!(
+                "{when}\tarchived\t{}/\t{}",
+                dpath.display(),
+                dest.display()
+            ));
         }
     }
     actions::journal(&log);
@@ -460,7 +520,7 @@ fn restore_one<R: Read + io::Seek>(z: &mut ZipArchive<R>, e: &Entry) -> Result<(
 /// skipped and stay in the archive (alone); with none, the archive goes.
 pub fn restore(
     path: &Path,
-    progress: &mut dyn FnMut(usize, &str),
+    progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<RestoreReport, String> {
     let f = File::open(path).map_err(|e| e.to_string())?;
     let mut z = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -469,8 +529,15 @@ pub fn restore(
     let mut left = Vec::new();
     let mut log = Vec::new();
     let when = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    // Folders first, empty ones included; a failure shows up on its files.
+    for d in &manifest.dirs {
+        if actions::check_safe(d).is_ok() {
+            let _ = std::fs::create_dir_all(d);
+        }
+    }
+    let total = manifest.entries.len();
     for (i, e) in manifest.entries.iter().enumerate() {
-        progress(i, &util::pretty(&e.path));
+        progress(i, total, &util::pretty(&e.path));
         match restore_one(&mut z, e) {
             Ok(()) => {
                 log.push(format!(
@@ -533,7 +600,7 @@ mod tests {
                 ad,
                 "M#_doc_cours_#.{docx,pdf}  (×3)",
                 &[a.clone(), b.clone(), log.clone()],
-                &mut |_, _| {},
+                &mut |_, _, _| {},
             )
             .unwrap();
             assert_eq!(rep.archived.len(), 3);
@@ -553,7 +620,7 @@ mod tests {
 
             // The folder of b is gone: restore recreates it.
             std::fs::remove_dir_all(h.join("Documents/cours")).unwrap();
-            let r = restore(&l[0].path, &mut |_, _| {}).unwrap();
+            let r = restore(&l[0].path, &mut |_, _, _| {}).unwrap();
             assert_eq!(r.restored.len(), 3);
             assert!(r.failed.is_empty());
             assert!(r.archive_removed);
@@ -579,12 +646,12 @@ mod tests {
                 ad,
                 "x  (×3)",
                 &[a.clone(), b.clone(), c.clone()],
-                &mut |_, _| {},
+                &mut |_, _, _| {},
             )
             .unwrap();
             // Something new now sits where b was: it must not be overwritten.
             put(&b, b"new b");
-            let r = restore(&rep.archive, &mut |_, _| {}).unwrap();
+            let r = restore(&rep.archive, &mut |_, _, _| {}).unwrap();
             assert_eq!(r.restored.len(), 2);
             assert_eq!(r.failed.len(), 1);
             assert_eq!(r.failed[0].0, b);
@@ -597,7 +664,7 @@ mod tests {
 
             // Once the spot is free again, the last file comes back too.
             std::fs::remove_file(&b).unwrap();
-            let r = restore(&l[0].path, &mut |_, _| {}).unwrap();
+            let r = restore(&l[0].path, &mut |_, _, _| {}).unwrap();
             assert!(r.archive_removed);
             assert_eq!(std::fs::read(&b).unwrap(), b.to_string_lossy().as_bytes());
         });
@@ -632,6 +699,7 @@ mod tests {
                     mode: 0o600,
                 },
             ],
+            dirs: vec![],
         }
     }
 
@@ -667,6 +735,23 @@ mod tests {
             VERSION, 1,
             "new format version: add a testdata/manifest-vN.json and tests"
         );
+    }
+
+    const V1_DIRS: &str = include_str!("../testdata/manifest-v1-dirs.json");
+
+    #[test]
+    fn manifest_v1_with_folders_is_stable() {
+        // Archives of whole folders list their folders in "dirs".
+        let m = parse_manifest(V1_DIRS).expect(BREAKING);
+        assert_eq!(m.dirs.len(), 3, "{BREAKING}");
+        assert_eq!(
+            m.dirs[2],
+            PathBuf::from("/Users/florian/Downloads/M162-arielle/Semaine 2/vide")
+        );
+        let written: serde_json::Value =
+            serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(V1_DIRS).unwrap();
+        assert_eq!(written, fixture, "{BREAKING}");
     }
 
     #[test]
@@ -712,11 +797,78 @@ mod tests {
 
             let l = list_in(ad);
             assert_eq!(l.len(), 1, "{BREAKING}");
-            let r = restore(&zp, &mut |_, _| {}).expect(BREAKING);
+            let r = restore(&zp, &mut |_, _, _| {}).expect(BREAKING);
             assert!(r.archive_removed, "{:?}", r.failed);
             assert_eq!(std::fs::read(&target).unwrap(), b"hello");
             assert_eq!(std::fs::metadata(&target).unwrap().mtime(), 1_795_000_000);
             assert_eq!(std::fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
+        });
+    }
+
+    #[test]
+    fn whole_folder_round_trip() {
+        with_home("folder", |h, ad| {
+            let root = h.join("Downloads/M162-arielle");
+            put(&root.join("Semaine 1/cours.pdf"), b"pdf");
+            put(&root.join("Semaine 1/notes/a.txt"), b"a");
+            put(&root.join("readme.md"), b"hi");
+            std::fs::create_dir_all(root.join("Semaine 2/vide")).unwrap();
+            let lone = h.join("Desktop/lone.txt");
+            put(&lone, b"lone");
+            // A folder and a file inside it: the file is taken once.
+            let rep = create_in(
+                ad,
+                "M162-arielle",
+                &[root.clone(), root.join("readme.md"), lone.clone()],
+                &mut |_, _, _| {},
+            )
+            .unwrap();
+            assert_eq!(rep.archived.len(), 4, "{:?}", rep.skipped);
+            assert!(!root.exists(), "emptied folders are removed");
+            assert!(!lone.exists());
+            assert!(h.join("Downloads").exists());
+
+            let l = list_in(ad);
+            assert!(l[0].manifest.dirs.contains(&root.join("Semaine 2/vide")));
+            let r = restore(&l[0].path, &mut |_, _, _| {}).unwrap();
+            assert!(r.archive_removed, "{:?}", r.failed);
+            assert_eq!(
+                std::fs::read(root.join("Semaine 1/notes/a.txt")).unwrap(),
+                b"a"
+            );
+            assert_eq!(std::fs::read(&lone).unwrap(), b"lone");
+            assert!(
+                root.join("Semaine 2/vide").is_dir(),
+                "empty folders come back"
+            );
+        });
+    }
+
+    #[test]
+    fn links_inside_a_folder_stay() {
+        with_home("links", |h, ad| {
+            let root = h.join("Documents/proj");
+            put(&root.join("a.txt"), b"a");
+            std::os::unix::fs::symlink("/etc/hosts", root.join("link")).unwrap();
+            let rep =
+                create_in(ad, "proj", std::slice::from_ref(&root), &mut |_, _, _| {}).unwrap();
+            assert_eq!(rep.archived, vec![root.join("a.txt")]);
+            assert_eq!(rep.skipped.len(), 1);
+            assert!(
+                root.join("link").symlink_metadata().is_ok(),
+                "the link stays"
+            );
+            assert!(root.is_dir(), "a folder that is not empty stays");
+        });
+    }
+
+    #[test]
+    fn never_archives_the_archives() {
+        with_home("self", |h, ad| {
+            put(&ad.join("old.zip"), b"zip");
+            assert!(create_in(ad, "x", &[ad.join("old.zip")], &mut |_, _, _| {}).is_err());
+            assert!(ad.join("old.zip").exists());
+            let _ = h;
         });
     }
 
@@ -733,7 +885,7 @@ mod tests {
                     PathBuf::from("/etc/hosts"),
                     h.join("Downloads/gone.txt"),
                 ],
-                &mut |_, _| {},
+                &mut |_, _, _| {},
             )
             .unwrap();
             assert_eq!(rep.archived, vec![ok]);
