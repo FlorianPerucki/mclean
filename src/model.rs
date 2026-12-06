@@ -90,7 +90,7 @@ impl Category {
             }
             Category::Duplicates => "Byte-identical files (xxh3 hash). One copy is always kept.",
             Category::Similar => {
-                "Small files of the same type with look-alike names (screenshots, IMG_1234, log-2024-…) that add up. Heaviest groups first; → lists the files."
+                "Small files of the same type (a .pdf and a .docx are both documents) with look-alike names (screenshots, IMG_1234, cours_3…) that add up. Heaviest groups first; → lists the files."
             }
             Category::Downloads => {
                 "Installers (.dmg, .pkg…) and archives left behind in Downloads."

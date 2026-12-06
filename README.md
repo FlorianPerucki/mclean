@@ -49,7 +49,7 @@ enable your terminal app (Terminal, iTerm2, Ghostty…), then restart mclean.
 | 📦 Project build artifacts | `node_modules`, `target/`, `.venv`, `Pods`, `.build`, `.gradle`… **only when the project file is present** (`package.json`, `Cargo.toml`…) | review (pre-ticked if the project is idle > 90 days) |
 | 🐘 Large & old files | Files > 500 MB, with their last-opened date (Spotlight) | review |
 | 👯 Duplicates | Size → partial hash → full xxh3 hash; one copy is always kept | review |
-| 📚 Similar files | Small files of the same type whose names look alike (digits ignored, Levenshtein distance ≤ 25 % of the name), grouped when they add up to 20 MB+ and 5+ files; `→` lists the files of a group. A file can also be in Duplicates or Downloads: deleting it anywhere removes it everywhere, and a file ticked twice is cleaned once | review |
+| 📚 Similar files | Small files of the same type (documents, images, presentations, spreadsheets, videos, audio, archives, or else the same extension) whose names look alike (digits ignored, Levenshtein distance ≤ 25 % of the name), grouped when they add up to 5 MB+ and 5+ files; `→` lists the files of a group. A file can also be in Duplicates or Downloads: deleting it anywhere removes it everywhere, and a file ticked twice is cleaned once | review |
 | 📥 Forgotten downloads | `.dmg` / `.pkg` older than 14 days, old archives | safe / review |
 | 🧩 App leftovers | Preferences, containers, Application Support of apps whose vendor has **no installed app at all** | review |
 | 📤 Uninstall | The app + its preferences, caches, containers, launch agents… | manual |

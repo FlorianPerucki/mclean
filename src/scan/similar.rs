@@ -1,8 +1,9 @@
 //! Groups of similar files: same type, names that look alike, each file
 //! small on its own but heavy all together (screenshots, camera exports,
-//! numbered logs, "report (1).pdf", "report final v2.pdf"…).
+//! numbered logs, "report (1).pdf", "report final v2.docx"…).
 //!
-//! 1. Bucket by extension (the file type).
+//! 1. Bucket by type family (documents, images, slides…: a .pdf and a .docx
+//!    are both documents); other extensions are their own type.
 //! 2. Normalize each name: lowercase, every run of digits becomes `#`,
 //!    separators (`_ - . space`) become one space. "Screenshot 2024-01-02
 //!    at 10.11.12" and "Screenshot 2025-07-30 at 09.00.01" get the same key.
@@ -25,7 +26,7 @@ pub const MAX_DISTANCE_RATIO: f64 = 0.25;
 /// A group needs at least this many files…
 pub const MIN_GROUP_FILES: usize = 5;
 /// …and at least this much space on disk.
-pub const MIN_GROUP_BYTES: u64 = 20 * 1_000_000;
+pub const MIN_GROUP_BYTES: u64 = 5 * 1_000_000;
 /// Beyond this many distinct names in one type, only exact keys are merged
 /// (fuzzy matching would be too slow).
 const MAX_FUZZY_KEYS: usize = 20_000;
@@ -143,6 +144,51 @@ fn ext_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Families of extensions that count as the same type.
+const FAMILIES: [(&str, &[&str]); 7] = [
+    (
+        "documents",
+        &[
+            "pdf", "doc", "docx", "odt", "rtf", "pages", "txt", "md", "tex", "epub",
+        ],
+    ),
+    ("presentations", &["ppt", "pptx", "key", "odp"]),
+    (
+        "spreadsheets",
+        &["xls", "xlsx", "numbers", "ods", "csv", "tsv"],
+    ),
+    (
+        "images",
+        &[
+            "jpg", "jpeg", "png", "heic", "heif", "gif", "bmp", "tif", "tiff", "webp", "raw",
+            "cr2", "cr3", "nef", "arw", "dng", "psd", "svg",
+        ],
+    ),
+    (
+        "videos",
+        &["mp4", "mov", "m4v", "avi", "mkv", "webm", "mts"],
+    ),
+    (
+        "audio",
+        &[
+            "mp3", "m4a", "wav", "aif", "aiff", "flac", "ogg", "aac", "opus",
+        ],
+    ),
+    (
+        "archives",
+        &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"],
+    ),
+];
+
+/// The type a file is grouped by: its family, or `.ext` for other files.
+pub fn file_type(ext: &str) -> String {
+    FAMILIES
+        .iter()
+        .find(|(_, exts)| exts.contains(&ext))
+        .map(|(name, _)| name.to_string())
+        .unwrap_or_else(|| format!(".{ext}"))
+}
+
 fn stem_of(p: &Path) -> String {
     p.file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -191,7 +237,7 @@ fn cluster_keys(keys: &[(String, u64)]) -> Vec<usize> {
 }
 
 pub fn find(files: Vec<FileInfo>, progress: &(dyn Fn(&str) + Sync)) -> Vec<Finding> {
-    // ext → normalized key → files
+    // type → normalized key → files
     let mut by_type: HashMap<String, HashMap<String, Vec<FileInfo>>> = HashMap::new();
     for f in files {
         let stem = stem_of(&f.path);
@@ -203,7 +249,7 @@ pub fn find(files: Vec<FileInfo>, progress: &(dyn Fn(&str) + Sync)) -> Vec<Findi
             continue;
         }
         by_type
-            .entry(ext_of(&f.path))
+            .entry(file_type(&ext_of(&f.path)))
             .or_default()
             .entry(key)
             .or_default()
@@ -212,7 +258,7 @@ pub fn find(files: Vec<FileInfo>, progress: &(dyn Fn(&str) + Sync)) -> Vec<Findi
     progress(&format!("similar files: {} file types", by_type.len()));
 
     let mut out = Vec::new();
-    for (ext, keyed) in by_type {
+    for (ty, keyed) in by_type {
         // Quick exit: the whole type is too light to ever make a group.
         let type_bytes: u64 = keyed.values().flatten().map(|f| f.blocks).sum();
         let type_files: usize = keyed.values().map(|v| v.len()).sum();
@@ -230,7 +276,7 @@ pub fn find(files: Vec<FileInfo>, progress: &(dyn Fn(&str) + Sync)) -> Vec<Findi
             groups.entry(owner[i]).or_default().append(v);
         }
         for (r, g) in groups {
-            if let Some(fi) = to_finding(&ext, &entries[r].0, g) {
+            if let Some(fi) = to_finding(&ty, &entries[r].0, g) {
                 out.push(fi);
             }
         }
@@ -239,12 +285,12 @@ pub fn find(files: Vec<FileInfo>, progress: &(dyn Fn(&str) + Sync)) -> Vec<Findi
     out
 }
 
-fn to_finding(ext: &str, key: &str, g: Vec<FileInfo>) -> Option<Finding> {
+fn to_finding(ty: &str, key: &str, g: Vec<FileInfo>) -> Option<Finding> {
     let size: u64 = g.iter().map(|f| f.blocks).sum();
     if g.len() < MIN_GROUP_FILES || size < MIN_GROUP_BYTES {
         return None;
     }
-    build(ext, key, g)
+    build(ty, key, g)
 }
 
 /// Updates a group after some of its files were deleted elsewhere. Returns
@@ -254,14 +300,14 @@ pub fn refresh(f: &mut Finding) -> bool {
     if g.len() < 2 {
         return false;
     }
-    let Some((ext, key)) =
+    let Some((ty, key)) =
         f.id.strip_prefix("sim:")
             .and_then(|s| s.split_once(':'))
-            .map(|(e, k)| (e.to_string(), k.to_string()))
+            .map(|(t, k)| (t.to_string(), k.to_string()))
     else {
         return true;
     };
-    let Some(fresh) = build(&ext, &key, g) else {
+    let Some(fresh) = build(&ty, &key, g) else {
         return false;
     };
     f.title = fresh.title;
@@ -277,7 +323,7 @@ pub fn refresh(f: &mut Finding) -> bool {
 }
 
 /// The finding for one group, whatever its size.
-fn build(ext: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
+fn build(ty: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
     if g.is_empty() {
         return None;
     }
@@ -289,7 +335,20 @@ fn build(ext: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
         .iter()
         .find(|f| normalize(&stem_of(&f.path)) == key)
         .unwrap_or(&g[0]);
-    let pattern = display_pattern(&sample.path.file_name()?.to_string_lossy());
+    // Extensions in the group, most frequent first.
+    let mut exts: HashMap<String, usize> = HashMap::new();
+    for f in &g {
+        *exts.entry(ext_of(&f.path)).or_default() += 1;
+    }
+    let mut exts: Vec<(String, usize)> = exts.into_iter().collect();
+    exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let exts: Vec<String> = exts.into_iter().map(|(e, _)| e).collect();
+    let stem = display_pattern(&stem_of(&sample.path));
+    let pattern = match exts.as_slice() {
+        [e] if e.is_empty() => stem,
+        [e] => format!("{stem}.{e}"),
+        _ => format!("{stem}.{{{}}}", exts.join(",")),
+    };
     let distinct_keys = {
         let mut ks: Vec<String> = g.iter().map(|f| normalize(&stem_of(&f.path))).collect();
         ks.sort();
@@ -318,10 +377,16 @@ fn build(ext: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
 
     let oldest = g.iter().map(|f| f.mtime).min()?;
     let newest = g.iter().map(|f| f.mtime).max()?;
-    let type_label = if ext.is_empty() {
-        "files without extension".to_string()
-    } else {
-        format!(".{ext} files")
+    let type_label = match (ty, exts.as_slice()) {
+        (".", _) => "files without extension".to_string(),
+        (_, [e]) => format!(".{e} files"),
+        _ => format!(
+            "{ty} ({})",
+            exts.iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     };
     let variants = if distinct_keys > 1 {
         format!(", {distinct_keys} name variants")
@@ -338,7 +403,7 @@ fn build(ext: &str, key: &str, mut g: Vec<FileInfo>) -> Option<Finding> {
 
     let mut fi = Finding::new(
         Category::Similar,
-        format!("sim:{ext}:{key}"),
+        format!("sim:{ty}:{key}"),
         format!("{pattern}  (×{})", g.len()),
     );
     fi.explanation = format!(
@@ -436,6 +501,44 @@ mod tests {
         assert!(out[0].title.starts_with("Screenshot #-#-# at #.#.#.png"));
         assert_eq!(out[1].paths.len(), 8);
         assert!(out[0].paths.iter().all(|p| p.extension().unwrap() == "png"));
+    }
+
+    #[test]
+    fn same_family_is_one_type() {
+        let mut files = Vec::new();
+        for i in 1..=4 {
+            files.push(fi(
+                &format!("/h/Downloads/M293_doc_cours_{i}.pdf"),
+                1_000_000,
+            ));
+            files.push(fi(
+                &format!("/h/Downloads/M319_doc_cours_{i}.docx"),
+                800_000,
+            ));
+        }
+        // Same name pattern, other family: not merged.
+        for i in 1..=5 {
+            files.push(fi(
+                &format!("/h/Downloads/M293_doc_cours_{i}.pptx"),
+                2_000_000,
+            ));
+        }
+        let out = find(files, &|_| {});
+        assert_eq!(
+            out.len(),
+            2,
+            "{:?}",
+            out.iter().map(|f| &f.title).collect::<Vec<_>>()
+        );
+        let docs = out.iter().find(|f| f.paths.len() == 8).unwrap();
+        assert_eq!(docs.title, "M#_doc_cours_#.{docx,pdf}  (×8)");
+        assert!(
+            docs.explanation.contains("documents (.docx, .pdf)"),
+            "{}",
+            docs.explanation
+        );
+        assert_eq!(file_type("PDF".to_lowercase().as_str()), "documents");
+        assert_eq!(file_type("drawio"), ".drawio");
     }
 
     #[test]
