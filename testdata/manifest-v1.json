@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "title": "M#_doc_cours_#.{docx,pdf}",
+  "created": 1796590400,
+  "entries": [
+    {
+      "name": "files/00001/M293_doc_cours_7.pdf",
+      "path": "/Users/florian/Downloads/M293_doc_cours_7.pdf",
+      "size": 1397760,
+      "blocks": 1400832,
+      "mtime": 1795000000,
+      "mode": 420
+    },
+    {
+      "name": "files/00002/Capture d’écran 2021-11-03 à 09.34.00.png",
+      "path": "/Users/florian/Documents/cours/Capture d’écran 2021-11-03 à 09.34.00.png",
+      "size": 11,
+      "blocks": 4096,
+      "mtime": 1635928440,
+      "mode": 384
+    }
+  ]
+}

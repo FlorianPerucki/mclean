@@ -17,6 +17,11 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const MANIFEST: &str = "mclean-manifest.json";
+/// Format of `mclean-manifest.json`. Archives on users' disks must stay
+/// restorable: adding a field with `#[serde(default)]` is fine; renaming,
+/// removing or retyping one is a breaking change that needs a new version
+/// AND keeping the code that reads the older ones (see the tests using
+/// `testdata/manifest-v1.json`).
 const VERSION: u32 = 1;
 
 /// Formats that are already compressed: stored as they are (deflate would
@@ -131,7 +136,18 @@ fn read_manifest<R: Read + io::Seek>(z: &mut ZipArchive<R>) -> Result<Manifest, 
         .map_err(|_| "not an mclean archive (no manifest)".to_string())?;
     let mut s = String::new();
     f.read_to_string(&mut s).map_err(|e| e.to_string())?;
-    serde_json::from_str(&s).map_err(|e| format!("unreadable manifest: {e}"))
+    parse_manifest(&s)
+}
+
+fn parse_manifest(s: &str) -> Result<Manifest, String> {
+    let m: Manifest = serde_json::from_str(s).map_err(|e| format!("unreadable manifest: {e}"))?;
+    if m.version > VERSION {
+        return Err(format!(
+            "made by a newer mclean (format {}, this one reads up to {VERSION}): update mclean",
+            m.version
+        ));
+    }
+    Ok(m)
 }
 
 /// Writes a zip of these files at `dest`, then reads it back in full (CRC
@@ -584,6 +600,123 @@ mod tests {
             let r = restore(&l[0].path, &mut |_, _| {}).unwrap();
             assert!(r.archive_removed);
             assert_eq!(std::fs::read(&b).unwrap(), b.to_string_lossy().as_bytes());
+        });
+    }
+
+    // ── Manifest format: archives already on disk must stay restorable ──
+
+    const V1: &str = include_str!("../testdata/manifest-v1.json");
+
+    fn v1_manifest() -> Manifest {
+        Manifest {
+            version: 1,
+            title: "M#_doc_cours_#.{docx,pdf}".into(),
+            created: 1_796_590_400,
+            entries: vec![
+                Entry {
+                    name: "files/00001/M293_doc_cours_7.pdf".into(),
+                    path: "/Users/florian/Downloads/M293_doc_cours_7.pdf".into(),
+                    size: 1_397_760,
+                    blocks: 1_400_832,
+                    mtime: 1_795_000_000,
+                    mode: 0o644,
+                },
+                Entry {
+                    name: "files/00002/Capture d’écran 2021-11-03 à 09.34.00.png".into(),
+                    path:
+                        "/Users/florian/Documents/cours/Capture d’écran 2021-11-03 à 09.34.00.png"
+                            .into(),
+                    size: 11,
+                    blocks: 4096,
+                    mtime: 1_635_928_440,
+                    mode: 0o600,
+                },
+            ],
+        }
+    }
+
+    const BREAKING: &str = "mclean-manifest.json changed in a breaking way: archives already \
+        on disk would no longer restore. Add fields with #[serde(default)] only, or bump \
+        VERSION and keep reading testdata/manifest-v1.json";
+
+    #[test]
+    fn manifest_v1_still_reads() {
+        let m = parse_manifest(V1).expect(BREAKING);
+        let want = v1_manifest();
+        assert_eq!(m.version, 1);
+        assert_eq!(m.title, want.title);
+        assert_eq!(m.created, want.created);
+        assert_eq!(m.entries.len(), 2);
+        for (a, b) in m.entries.iter().zip(&want.entries) {
+            assert_eq!(
+                (&a.name, &a.path, a.size, a.blocks, a.mtime, a.mode),
+                (&b.name, &b.path, b.size, b.blocks, b.mtime, b.mode),
+                "{BREAKING}"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_v1_is_written_the_same() {
+        // Field names, types and nesting of what mclean writes today.
+        let written: serde_json::Value =
+            serde_json::from_slice(&serde_json::to_vec(&v1_manifest()).unwrap()).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(V1).unwrap();
+        assert_eq!(written, fixture, "{BREAKING}");
+        assert_eq!(
+            VERSION, 1,
+            "new format version: add a testdata/manifest-vN.json and tests"
+        );
+    }
+
+    #[test]
+    fn manifest_extra_fields_are_ignored() {
+        // A later mclean may add fields: this one must still read the archive.
+        let mut v: serde_json::Value = serde_json::from_str(V1).unwrap();
+        v["source"] = "similar".into();
+        v["entries"][0]["sha256"] = "abc".into();
+        assert!(parse_manifest(&v.to_string()).is_ok());
+    }
+
+    #[test]
+    fn manifest_from_a_newer_mclean_is_refused() {
+        let mut v: serde_json::Value = serde_json::from_str(V1).unwrap();
+        v["version"] = (VERSION + 1).into();
+        let e = parse_manifest(&v.to_string()).unwrap_err();
+        assert!(e.contains("newer mclean"), "{e}");
+    }
+
+    #[test]
+    fn v1_archive_built_by_hand_restores() {
+        // An archive laid out exactly like a v1 one, written without create():
+        // restore must not depend on how today's code writes archives.
+        with_home("v1zip", |h, ad| {
+            std::fs::create_dir_all(ad).unwrap();
+            let target = h.join("Downloads/cours/rapport final.txt");
+            // Built from the v1 fixture text, not from today's structs.
+            let mut v: serde_json::Value = serde_json::from_str(V1).unwrap();
+            let mut e = v["entries"][0].clone();
+            e["name"] = "files/00001/rapport final.txt".into();
+            e["path"] = target.to_string_lossy().as_ref().into();
+            e["size"] = 5.into();
+            v["entries"] = serde_json::Value::Array(vec![e]);
+            let json = serde_json::to_string_pretty(&v).unwrap();
+            let zp = ad.join("2026-12-07_100000_rapport.zip");
+            let mut z = ZipWriter::new(File::create(&zp).unwrap());
+            let o = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            z.start_file("files/00001/rapport final.txt", o).unwrap();
+            io::Write::write_all(&mut z, b"hello").unwrap();
+            z.start_file(MANIFEST, o).unwrap();
+            io::Write::write_all(&mut z, json.as_bytes()).unwrap();
+            z.finish().unwrap();
+
+            let l = list_in(ad);
+            assert_eq!(l.len(), 1, "{BREAKING}");
+            let r = restore(&zp, &mut |_, _| {}).expect(BREAKING);
+            assert!(r.archive_removed, "{:?}", r.failed);
+            assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+            assert_eq!(std::fs::metadata(&target).unwrap().mtime(), 1_795_000_000);
+            assert_eq!(std::fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
         });
     }
 

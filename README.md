@@ -138,6 +138,10 @@ A file is never written over something that sits at its place: it is skipped, th
 restored, and the archive then keeps only what could not be restored. Every archived and
 restored file is written to the journal.
 
+The manifest format is frozen by tests against `testdata/manifest-v1.json`: archives already
+on disk must always restore. Adding a field is fine if it has `#[serde(default)]`; renaming,
+removing or retyping one means a new format version, while still reading the old ones.
+
 ## Keys
 
 | Key | Action |
