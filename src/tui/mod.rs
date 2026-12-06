@@ -157,7 +157,19 @@ pub struct App {
     pub archives: Vec<archive::ArchiveInfo>,
     pub restore_state: ListState,
     bg_rx: Option<Receiver<BgMsg>>,
+    /// Sizes measured again on disk (r in a category), with the totals before.
+    recheck_rx: Option<(Receiver<Vec<Recheck>>, usize, u64)>,
     pub quit: bool,
+}
+
+/// What to measure for one finding: id, paths, contents only, sub-items.
+type RecheckJob = (String, Vec<PathBuf>, bool, Option<Vec<PathBuf>>);
+
+/// A finding measured again on disk.
+pub struct Recheck {
+    id: String,
+    size: u64,
+    children: Vec<(PathBuf, u64)>,
 }
 
 fn disk() -> Option<(u64, u64)> {
@@ -213,6 +225,7 @@ impl App {
             archives: archive::list(),
             restore_state: ListState::default(),
             bg_rx: None,
+            recheck_rx: None,
             quit: false,
         }
     }
@@ -418,6 +431,198 @@ impl App {
             self.bg_rx = None;
             self.finish_bg(m);
         }
+        if let Some((rx, n0, s0)) = &self.recheck_rx
+            && let Ok(v) = rx.try_recv()
+        {
+            let (n0, s0) = (*n0, *s0);
+            self.recheck_rx = None;
+            self.apply_recheck(v, n0, s0);
+        }
+    }
+
+    /// r: refreshes what the current screen shows, from the disk.
+    fn refresh_view(&mut self) {
+        self.disk = disk();
+        match self.screen {
+            Screen::Scanning => {}
+            Screen::Menu => self.rescan(),
+            Screen::Category(c) => self.recheck(Some(c)),
+            Screen::Smart => self.recheck(None),
+            Screen::Health => {
+                self.health_pick = None;
+                self.rescan_health();
+                self.toast = Some("Checking again…".into());
+            }
+            Screen::Apps => {
+                self.apps.clear();
+                self.open_apps();
+                self.toast = Some(format!("{} apps found.", self.apps.len()));
+            }
+            Screen::Uninstall => {
+                if let Some(plan) = &self.uninstall {
+                    let app = plan.app.clone();
+                    if app.path.exists() {
+                        self.open_uninstall_for(app);
+                        self.toast = Some("Related files listed again.".into());
+                    } else {
+                        self.apps.retain(|a| a.path != app.path);
+                        self.uninstall = None;
+                        self.screen = Screen::Apps;
+                        self.toast = Some("This app is no longer installed.".into());
+                    }
+                }
+            }
+            Screen::Space => {
+                if let Some(sp) = &mut self.space {
+                    sp.refresh();
+                    sp.prune_marks();
+                    self.toast = Some("Sizes measured again.".into());
+                }
+            }
+            Screen::Restore => {
+                self.archives = archive::list();
+                let n = self.archives.len();
+                let sel = self.restore_state.selected().unwrap_or(0);
+                self.restore_state.select((n > 0).then(|| sel.min(n - 1)));
+                self.toast = Some(format!(
+                    "{n} archive(s) in {}.",
+                    util::pretty(&archive::dir())
+                ));
+            }
+        }
+    }
+
+    /// Measures the findings of a list screen again, in the background:
+    /// files that are gone disappear, sizes are updated, ticks are kept.
+    fn recheck(&mut self, scope: Option<Category>) {
+        if self.recheck_rx.is_some() {
+            return;
+        }
+        let idx = self.scope_indices(scope);
+        let n0 = idx.len();
+        let s0: u64 = idx.iter().map(|&i| self.findings[i].size).sum();
+        let work: Vec<RecheckJob> = idx
+            .iter()
+            .map(|&i| {
+                let f = &self.findings[i];
+                (
+                    f.id.clone(),
+                    f.paths.clone(),
+                    f.contents_only,
+                    f.children
+                        .as_ref()
+                        .map(|ch| ch.iter().map(|c| c.path.clone()).collect()),
+                )
+            })
+            .collect();
+        let (tx, rx) = channel();
+        self.recheck_rx = Some((rx, n0, s0));
+        self.toast = Some("Checking on disk…".into());
+        std::thread::spawn(move || {
+            use rayon::prelude::*;
+            let v: Vec<Recheck> = work
+                .into_par_iter()
+                .map(|(id, paths, contents_only, children)| {
+                    let size = paths
+                        .iter()
+                        .map(|p| {
+                            let s = util::disk_usage(p);
+                            if contents_only {
+                                s.saturating_sub(4096)
+                            } else {
+                                s
+                            }
+                        })
+                        .sum();
+                    let children = children
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|p| {
+                            let s = util::disk_usage(&p);
+                            (p, s)
+                        })
+                        .collect();
+                    Recheck { id, size, children }
+                })
+                .collect();
+            let _ = tx.send(v);
+        });
+    }
+
+    fn apply_recheck(&mut self, v: Vec<Recheck>, n0: usize, s0: u64) {
+        let home = util::home();
+        // Gone files leave every category, not just this one.
+        scan::forget_missing(&mut self.findings, &home);
+        let mut ids = std::collections::HashSet::new();
+        let mut dropped = std::collections::HashSet::new();
+        for r in v {
+            let Some(f) = self.findings.iter_mut().find(|f| f.id == r.id) else {
+                continue;
+            };
+            ids.insert(r.id);
+            if let Some(ch) = &mut f.children {
+                let sizes: std::collections::HashMap<PathBuf, u64> =
+                    r.children.into_iter().collect();
+                for c in ch.iter_mut() {
+                    if let Some(s) = sizes.get(&c.path) {
+                        c.size = *s;
+                    }
+                }
+            }
+            match f.category {
+                // Their titles and details depend on the files: rebuilt.
+                Category::Similar => {
+                    if !scan::similar::refresh(f) {
+                        dropped.insert(f.id.clone());
+                    }
+                }
+                Category::Duplicates => {
+                    let id = f.id.clone();
+                    if !scan::dupes::refresh(f, &home) {
+                        dropped.insert(id);
+                    }
+                }
+                _ => {
+                    f.size = match &f.children {
+                        Some(ch) => ch.iter().map(|c| c.size).sum(),
+                        None => r.size,
+                    };
+                }
+            }
+        }
+        self.findings.retain(|f| {
+            if dropped.contains(&f.id) {
+                return false;
+            }
+            // Same rule as after a cleaning: nearly empty items go.
+            !ids.contains(&f.id)
+                || f.size >= 100_000
+                || f.children.as_ref().is_some_and(|c| !c.is_empty())
+        });
+        let scope = match self.screen {
+            Screen::Category(c) => Some(c),
+            _ => None,
+        };
+        let idx = self.scope_indices(scope);
+        let s1: u64 = idx.iter().map(|&i| self.findings[i].size).sum();
+        let n = self.rows(scope).len();
+        if let Some(i) = self.cat_state.selected()
+            && i >= n
+        {
+            self.cat_state.select(n.checked_sub(1));
+        }
+        let gone = n0.saturating_sub(idx.len());
+        self.toast = Some(format!(
+            "Checked on disk: {} item(s){}, {} → {}. New files show up after a new scan (r from the menu).",
+            idx.len(),
+            if gone > 0 {
+                format!(" ({gone} gone)")
+            } else {
+                String::new()
+            },
+            util::fmt_size(s0),
+            util::fmt_size(s1)
+        ));
     }
 
     /// Runs an archive or a restore in the background, with a progress box.
@@ -856,6 +1061,10 @@ impl App {
                 self.modal = Some(Modal::Help);
                 return;
             }
+            KeyCode::Char('r') => {
+                self.refresh_view();
+                return;
+            }
             KeyCode::Char('q')
                 if self.screen == Screen::Menu || self.screen == Screen::Scanning =>
             {
@@ -921,7 +1130,6 @@ impl App {
                     KeyCode::Char('d') => self.open_menu_item(MenuItem::DeleteSelected),
                     KeyCode::Char('e') => self.open_menu_item(MenuItem::Space),
                     KeyCode::Char('u') => self.open_menu_item(MenuItem::Apps),
-                    KeyCode::Char('r') => self.rescan(),
                     _ => {}
                 }
             }
@@ -947,10 +1155,6 @@ impl App {
                     }
                     KeyCode::Up | KeyCode::Char('k') => move_sel(&mut self.health_state, n, -1),
                     KeyCode::Down | KeyCode::Char('j') => move_sel(&mut self.health_state, n, 1),
-                    KeyCode::Char('r') => {
-                        self.rescan_health();
-                        self.toast = Some("Checking again…".into());
-                    }
                     KeyCode::Enter => {
                         let Some(h) = self
                             .health_state
@@ -1540,7 +1744,7 @@ impl App {
                     self.reveal(&p);
                 }
             }
-            KeyCode::Enter | KeyCode::Char('r') => {
+            KeyCode::Enter => {
                 let Some(a) = cur else { return };
                 self.modal = Some(Modal::Ask {
                     title: "Restore".into(),

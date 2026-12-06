@@ -132,7 +132,7 @@ changed meanwhile is left in place and kept out of the archive. The archives are
 Finder or `unzip` open them too.
 
 **💾 Archives & restore** (menu) lists them with the space each one saves and the space the
-files take once restored. `Enter` restores an archive: every file goes back to its place
+files take once restored. `Enter` restores an archive (`r` lists them again): every file goes back to its place
 (missing folders are recreated, dates and permissions kept), then the archive is deleted.
 A file is never written over something that sits at its place: it is skipped, the others are
 restored, and the archive then keeps only what could not be restored. Every archived and
@@ -162,7 +162,7 @@ removing or retyping one means a new format version, while still reading the old
 | `e` `u` | explore disk space, uninstall (from the menu) |
 | `d` / `u` | disk explorer: delete marked items / clear the marks |
 | `1`–`9` | jump to a menu entry |
-| `r` | scan again |
+| `r` | refresh the current view from the disk: gone files disappear, sizes are measured again, ticks are kept (from the menu: scan everything again) |
 | `?` | help |
 | `q` | quit |
 

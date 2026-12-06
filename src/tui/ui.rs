@@ -175,23 +175,25 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let hints = match app.screen {
         Screen::Scanning => "Enter: go to the menu now · q quit",
         Screen::Menu => {
-            "↑↓ · Enter open · s smart · m select manually · d delete selected · e disk · u uninstall · ? help · q quit"
+            "↑↓ · Enter open · s smart · m select manually · d delete selected · e disk · u uninstall · r scan again · ? help · q quit"
         }
         Screen::Category(Category::Similar) => {
-            "↑↓ · Space tick · → ← · a all · Enter clean · z zip · A archive · o Finder · Esc back"
+            "↑↓ · Space tick · → ← · a all · Enter clean · z zip · A archive · o Finder · r refresh · Esc back"
         }
-        Screen::Restore => "↑↓ · Enter restore · o show in Finder · Esc back",
+        Screen::Restore => "↑↓ · Enter restore · o show in Finder · r refresh · Esc back",
         Screen::Category(_) | Screen::Smart => {
-            "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · o Finder · p mode · Esc back"
+            "↑↓ · Space tick · Tab expand/fold · → ← · a all · Enter clean · o Finder · p mode · r refresh · Esc back"
         }
         Screen::Health if app.health_pick.is_some() => {
             "↑↓ · Space tick · a all · Enter run on ticked · ← back to the list"
         }
-        Screen::Health => "↑↓ · Enter fix · → / Space pick one by one · r check again · Esc back",
-        Screen::Apps => "↑↓ · Enter uninstall · / filter · s size · n name · o Finder · Esc back",
-        Screen::Uninstall => "↑↓ · Space tick · Enter uninstall · o Finder · Esc back",
+        Screen::Health => "↑↓ · Enter fix · → / Space pick one by one · r refresh · Esc back",
+        Screen::Apps => {
+            "↑↓ · Enter uninstall · / filter · s size · n name · o Finder · r refresh · Esc back"
+        }
+        Screen::Uninstall => "↑↓ · Space tick · Enter uninstall · o Finder · r refresh · Esc back",
         Screen::Space => {
-            "↑↓ · Enter/→ open · ← up · Space mark · d delete marked (or current) · u unmark all · o Finder · Esc menu"
+            "↑↓ · Enter/→ open · ← up · Space mark · d delete marked (or current) · u unmark all · o Finder · r refresh · Esc menu"
         }
     };
     f.render_widget(
@@ -1539,7 +1541,7 @@ fn draw_modal(f: &mut Frame, app: &App, m: &Modal) {
                 ("d", "delete everything ticked, all categories (menu)"),
                 ("e", "explore disk space (menu)"),
                 ("u", "uninstall an app (menu)"),
-                ("r", "scan again"),
+                ("r", "refresh this view from the disk (menu: scan again)"),
                 ("1-9", "jump to a menu entry"),
                 ("q / Ctrl-C", "quit"),
             ];
